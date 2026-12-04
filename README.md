@@ -30,13 +30,30 @@ Bot どうしが何を頼み、どう答えたかを、Orca の右サイドバ�
 - `src/panel.tsx`：components パネル。検索、Bot・種類の絞り込み、「要確認だけ」、「スキップされた自動化を隠す」、更新ボタン、見えている間の自動更新（設定 `refreshSeconds`、既定 60 秒、0 で停止）。
 - プラグイン API に Bot 間メッセージ・Items・自動化の実行履歴を読むメソッドはないため、worker（`trusted-worker`）から CLI を読んでいます。要求する権限は `settings:own` だけです。
 
+## 会議タイムライン（2 つ目のパネル）
+
+kawa が議長をする「動画 Topic 会議」を、1 会議ずつタイムラインで読むパネルです（これも **読むだけ**）。
+
+- 元データ：`~/.orca/bots/kawa/meetings/*.json`（1 会議 = 1 ファイル。形式はそのフォルダの `README.md` が正）。
+  `src/meeting-files.ts` が読み、ファイルの更新時刻が変わったものだけ読み直します。壊れた・書きかけのファイルは
+  「読み込めない記録」として一覧の下に理由つきで出し、毎回読み直します（他の会議は普通に表示）。フォルダがまだなければ「まだ会議はありません」。
+- 一覧：新しい順。題名・日時・状態（進行中 / オーナーの判断待ち / 決定 / 見送り）・参加 Bot のマスコット。
+- 会議を開くと：見出し（状態・参加者と役割）→ 議題（分野タグ AI / VA / 呼吸器 / 心電図、理由、出典はリンク：URL、PMID → PubMed、DOI → doi.org）
+  → タイムライン（議題提示 → 1回目 意見 → 2回目 相互レビュー → まとめ → オーナー判断 の順に区切り、各発言はマスコット・名前・時刻・立場（賛成/反対/補足/質問/結論）・Markdown 本文。
+  `replyTo` のある発言は ↳ で字下げし、返答先の発言を引用表示。議題で絞り込み可）→ 決定（採用案・意見が分かれた点・見送りと理由・構成案・オーナーの判断）。
+  状態が「オーナーの判断待ち」のときは、決定を見出しのすぐ下に黄色で出します（最初に読むところ）。
+- `replyTo` は `entries` 配列の 0 始まりの位置。パネルの `#n` は 1 始まりで表示します。読めない発言（本文なし等）は飛ばして件数だけ出します。
+- 更新：見えている間、設定 `refreshSeconds` の間隔（ただし最長 15 秒）で読み直し。更新ボタンでも即時。
+- しくみ：`src/meetings.ts`（解析・並べ替え・ラウンド分け・絞り込み、純粋関数）、`src/meeting-files.ts`（フォルダを読む）、worker の `meetings.load`、
+  `src/meetings-panel.tsx`。架空データは `src/meeting-fixtures.ts`。
+
 ## 開発
 
 ```sh
 orca plugin types .        # .orca/types を生成（tsconfig が参照）
 npx -p typescript tsc -p . --noEmit
 orca plugin test . --json  # src/*.test.ts(x)（架空データ src/fixtures.ts を使用）
-orca plugin check . --json # src/panel.check.ts の 3 シナリオ（timeline / empty / failed）
+orca plugin check . --json # src/panel.check.ts（timeline / chains / noMascots / empty / failed）と src/meetings-panel.check.ts（list / full / running / broken / empty / failed）
 python tools/make-icons.py # assets/ のアイコンを描き直す（Pillow が必要）
 node tools/extract-mascots.mjs # Orca 更新後に assets/mascots/ と src/mascots.ts を作り直す（インストール済み Orca の app.asar を読むだけ）
 orca plugin shot . --scenario timeline --json   # Orca のウィンドウを最小化した状態で

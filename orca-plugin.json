@@ -3,7 +3,7 @@
   "id": "bot-timeline",
   "name": "Bot タイムライン",
   "version": "0.1.0",
-  "description": "Bot どうしの依頼・質問・返事・完了報告と自動化の実行を、日ごとの時系列で読むだけのパネル。",
+  "description": "Bot どうしの依頼・質問・返事・完了報告と自動化の実行を日ごとの時系列で、kawa の動画 Topic 会議を会議ごとのタイムラインで、読むだけのパネル。",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -17,6 +17,13 @@
         "title": "Bot タイムライン",
         "icon": "activity",
         "entry": "src/panel.tsx",
+        "ui": "components"
+      },
+      {
+        "id": "meetings",
+        "title": "会議タイムライン",
+        "icon": "calendar",
+        "entry": "src/meetings-panel.tsx",
         "ui": "components"
       }
     ],

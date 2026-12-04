@@ -5,6 +5,8 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { avatarReader, type AvatarReader } from './avatars'
+import { meetingsFolder, meetingsReader } from './meeting-files'
+import { loadMeetings, type MeetingsReader } from './meetings'
 import { buildTimeline, plain, type TimelineData } from './model'
 import { cachingRunner, collect, type CliRunner } from './sources'
 import './protocol'
@@ -101,6 +103,12 @@ export function setAvatarReaderForTests(reader: AvatarReader | null): void {
   avatarOverride = reader
 }
 
+let meetingsOverride: { reader: MeetingsReader; folder: string } | null = null
+/** Tests replace the meeting folder reader so they never read the real folder. */
+export function setMeetingsReaderForTests(reader: MeetingsReader | null, folder = 'テスト用フォルダ'): void {
+  meetingsOverride = reader ? { reader, folder } : null
+}
+
 export async function loadTimeline(cli: CliRunner, avatars?: AvatarReader): Promise<TimelineData> {
   const { raw, sources } = await collect(cli)
   const built = buildTimeline(raw)
@@ -122,6 +130,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let inflight: Promise<TimelineData> | null = null
   let shared: { path: string; runner: CliRunner } | null = null
   const readAvatars = avatarReader()
+  const readMeetings = meetingsReader()
 
   const runner = async (): Promise<CliRunner> => {
     if (runnerOverride) return runnerOverride
@@ -151,5 +160,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       })()
     }
     return inflight
+  })
+
+  orca.panels.handle('meetings.load', async (input) => {
+    const m = meetingsOverride ?? { reader: readMeetings, folder: meetingsFolder() }
+    return loadMeetings(m.reader, m.folder, input?.selected, avatarOverride ?? readAvatars)
   })
 }
