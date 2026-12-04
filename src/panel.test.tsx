@@ -1,5 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import { demoTimeline } from './demo'
+import { actorIcon } from './icons'
 import * as panelModule from './panel'
 
 let panel: TestPanel | undefined
@@ -30,8 +31,8 @@ test('shows the timeline in Japanese, newest day first, with summary counts', as
   assert.ok(has(p, '失敗・ブロッカー 3'))
   assert.ok(has(p, 'あなたの判断が必要な Item'))
   assert.ok(p.find({ text: 'TTS 未作成チェック' }))
-  assert.ok(p.find({ text: 'kawa → TTS check' }))
-  assert.ok(p.find({ text: 'TTS check → kawa' }))
+  assert.ok(p.find({ text: 'kawa' }))
+  assert.ok(p.find({ text: 'TTS check' }))
   assert.ok(p.find({ text: /Item #9/ }))
   assert.deepEqual(p.errors, [])
   assert.deepEqual(p.refusals, [])
@@ -69,6 +70,21 @@ test('filters by kind, bot and text, and toggles 要確認だけ', async () => {
   assert.equal(p.find({ text: 'TTS 未作成チェック' }), null)
   assert.ok(p.find({ text: '今週の VA トピックは？' }))
   await p.toggle({ label: '要確認だけ' })
+  assert.deepEqual(p.errors, [])
+})
+
+test('each exchange is a card with a kind icon and a badge per sender and recipient', async () => {
+  const p = await open()
+  const tree = JSON.stringify(p.tree())
+  for (const kind of ['request', 'question', 'reply', 'report', 'automation']) {
+    assert.ok(tree.includes(`assets/kinds/${kind}.png`), kind)
+  }
+  assert.ok(tree.includes(`"${actorIcon('kawa')}"`), 'bot badge')
+  assert.ok(tree.includes('"assets/actors/worker.png"'), 'worker badge')
+  assert.ok(tree.includes('"assets/actors/automation.png"'), 'automation badge')
+  // Blocked or failed threads keep a red card, waiting ones a yellow card.
+  assert.ok(/"border":"danger"/.test(tree))
+  assert.ok(/"border":"warning"/.test(tree))
   assert.deepEqual(p.errors, [])
 })
 

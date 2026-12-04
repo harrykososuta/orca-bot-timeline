@@ -10,6 +10,7 @@ import {
   EmptyState,
   Heading,
   IconButton,
+  Image,
   Input,
   List,
   ListItem,
@@ -37,11 +38,11 @@ import {
   needsAttention,
   timeLabel,
   type Entry,
-  type Kind,
   type ItemRef,
   type Thread,
   type TimelineData
 } from './model'
+import { actorIcon, actorRole, kindIcon } from './icons'
 import './protocol'
 
 type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -109,15 +110,6 @@ export function setup(ctx: PanelContext): void {
 
 // ---------- pieces ----------
 
-const KIND_TONE: Record<Kind, Tone> = {
-  request: 'accent',
-  question: 'warning',
-  reply: 'neutral',
-  report: 'success',
-  automation: 'neutral',
-  status: 'neutral'
-}
-
 function noteTone(e: Entry): Tone {
   if (e.flags.failed || e.flags.blocker) return 'danger'
   if (e.flags.waiting || e.flags.working) return 'warning'
@@ -159,19 +151,49 @@ function ItemLine({ item }: { item: ItemRef }) {
   )
 }
 
+/** A plugin PNG at text size; the label sits next to it, so the image itself is decoration. */
+function Icon({ src, size = 18 }: { src: string; size?: number }) {
+  return (
+    <Box width={size} height={size} shrink={false}>
+      <Image src={src} alt="" size="full" fit="contain" />
+    </Box>
+  )
+}
+
+function Actor({ name }: { name: string }) {
+  const role = actorRole(name)
+  return (
+    <Row gap="xs" align="center">
+      <Icon src={actorIcon(name)} />
+      <Text size="xs" weight={role === 'bot' ? 'semibold' : 'medium'} muted={role === 'unknown'}>
+        {name}
+      </Text>
+    </Row>
+  )
+}
+
 function EntryView({ entry, day }: { entry: Entry; day: string }) {
   const hasMore = entry.body.replace(/\s+/g, ' ').trim().length > entry.preview.replace(/…$/, '').length
   return (
     <Stack gap="xs">
-      <Row gap="xs" wrap align="center">
+      <Row justify="between" align="center" gap="xs">
+        <Row gap="xs" wrap align="center">
+          <Icon src={kindIcon(entry.kind)} />
+          <Text size="sm" weight="semibold">
+            {KIND_LABEL[entry.kind]}
+          </Text>
+          {entry.note ? <Badge tone={noteTone(entry)}>{entry.note}</Badge> : null}
+        </Row>
         <Text size="xs" muted>
           {timeLabel(entry.at, day)}
         </Text>
-        <Badge tone={KIND_TONE[entry.kind]}>{KIND_LABEL[entry.kind]}</Badge>
-        {entry.note ? <Badge tone={noteTone(entry)}>{entry.note}</Badge> : null}
-        <Text size="xs" weight="medium">
-          {entry.from} → {entry.to}
+      </Row>
+      <Row gap="xs" wrap align="center">
+        <Actor name={entry.from} />
+        <Text size="xs" muted>
+          →
         </Text>
+        <Actor name={entry.to} />
       </Row>
       <Text weight="semibold">{entry.subject}</Text>
       {entry.preview ? (
@@ -191,20 +213,24 @@ function EntryView({ entry, day }: { entry: Entry; day: string }) {
 function ThreadView({ thread, day }: { thread: Thread; day: string }) {
   const [root, ...rest] = thread.entries
   const tone = threadTone(thread)
+  // Waiting and failed/blocked threads keep their colour as the card's border and a tint.
+  const alert = tone === 'danger' || tone === 'warning'
   return (
-    <Box key={thread.id} border={tone ?? true} radius="md" padding="sm" background={tone === 'danger' || tone === 'warning' ? 'muted' : 'none'}>
-      <Stack gap="sm">
-        {thread.item ? <ItemLine item={thread.item} /> : null}
-        <EntryView entry={root} day={day} />
-        {rest.map((e) => (
-          <Row key={e.id} gap="xs" align="start">
-            <Text muted>↳</Text>
-            <Box grow>
-              <EntryView entry={e} day={day} />
-            </Box>
-          </Row>
-        ))}
-      </Stack>
+    <Box key={thread.id} border={tone ?? true} radius="md" padding="sm" gap="sm" background={alert ? tone : 'card'}>
+      {thread.item ? <ItemLine item={thread.item} /> : null}
+      <EntryView entry={root} day={day} />
+      {rest.length ? (
+        <Stack gap="xs">
+          {rest.map((e) => (
+            <Row key={e.id} gap="xs" align="start">
+              <Text muted>↳</Text>
+              <Box grow border radius="sm" padding="sm" background="card">
+                <EntryView entry={e} day={day} />
+              </Box>
+            </Row>
+          ))}
+        </Stack>
+      ) : null}
     </Box>
   )
 }

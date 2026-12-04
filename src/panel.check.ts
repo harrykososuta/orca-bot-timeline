@@ -7,6 +7,15 @@ export default defineCheck({
   timeline: {
     requests: { 'timeline.load': () => demoTimeline() }
   },
+  // Only the cards with an answer inside: request → reply / completion report in one block.
+  chains: {
+    requests: {
+      'timeline.load': async () => {
+        const d = await demoTimeline()
+        return { ...d, needsYou: [], threads: d.threads.filter((t) => t.entries.length > 1) }
+      }
+    }
+  },
   empty: {
     requests: {
       'timeline.load': () => ({ threads: [], bots: [], needsYou: [], sources: [], fetchedAt: Date.now() })

@@ -25,6 +25,7 @@ Bot どうしが何を頼み、どう答えたかを、Orca の右サイドバ�
 
 - `src/worker.ts`：パネルの `timeline.load` に答える Node worker。`orca` CLI を `execFile` で呼び（Orca 同梱の `resources/bin/orca(.exe)` を自動で探す。設定 `orcaPath` で上書き可）、15 秒キャッシュ。Bot 一覧・チャット・Run 一覧・自動化一覧は 5 分キャッシュ。
 - `src/sources.ts`：読み取り専用コマンドの許可リストと収集。`src/model.ts`：CLI の JSON → スレッドへの変換・フィルタ・日付（純粋関数）。
+- 見た目：やり取りはスレッドごとにカード（枠・余白つき）で、依頼の下に返事・完了報告が枠つきで ↳ 並びます。返事待ちは黄色、失敗・ブロッカーは赤の枠と色味。種類ごとのアイコン（依頼・質問・返事・完了報告・自動化の実行・状態）と、送り手・受け手のバッジ（Bot は名前の頭文字と Bot ごとの色、オーナー・worker・自動化は専用の記号）を付けます。アイコンは `assets/` の PNG で、`tools/make-icons.py` が描きます（Orca の `Image` は SVG を受け付けず、単体のアイコン部品もないため）。色つきの地に白い記号なので、ライト・ダークどちらでも読めます。対応は `src/icons.ts`。
 - `src/panel.tsx`：components パネル。検索、Bot・種類の絞り込み、「要確認だけ」、「スキップされた自動化を隠す」、更新ボタン、見えている間の自動更新（設定 `refreshSeconds`、既定 60 秒、0 で停止）。
 - プラグイン API に Bot 間メッセージ・Items・自動化の実行履歴を読むメソッドはないため、worker（`trusted-worker`）から CLI を読んでいます。要求する権限は `settings:own` だけです。
 
@@ -35,6 +36,7 @@ orca plugin types .        # .orca/types を生成（tsconfig が参照）
 npx -p typescript tsc -p . --noEmit
 orca plugin test . --json  # src/*.test.ts(x)（架空データ src/fixtures.ts を使用）
 orca plugin check . --json # src/panel.check.ts の 3 シナリオ（timeline / empty / failed）
+python tools/make-icons.py # assets/ のアイコンを描き直す（Pillow が必要）
 orca plugin shot . --scenario timeline --json   # Orca のウィンドウを最小化した状態で
 ```
 
