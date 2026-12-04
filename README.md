@@ -1,0 +1,41 @@
+# Bot タイムライン
+
+Bot どうしが何を頼み、どう答えたかを、Orca の右サイドバーに **新しい順・日ごと** に並べて見せるパネルです。
+依頼 → 返事 → 完了報告 がひとつのまとまり（スレッド）として表示され、返事待ち・作業中・失敗・ブロッカーは色で目立ちます。
+
+**読むだけです。** メッセージの送信・返事、Item の変更、自動化の実行は一切しません
+（`src/sources.ts` の `READ_ONLY_COMMANDS` 以外の `orca` コマンドは実行前に拒否します）。
+
+## 表示するもの
+
+| 種類 | 元データ | from → to |
+| --- | --- | --- |
+| 依頼 | `orchestration inbox` の handoff、Run のタスク（`orchestration task-list --run <id> --full`）の spec | Bot → Bot / Bot → worker |
+| 質問 | inbox の question（escalation は「ブロッカー」） | Bot → Bot、worker → Bot |
+| 返事 | inbox で `thread_id` / `payload.requestId` を持つもの → 元の依頼・質問の下に ↳ で並ぶ | Bot → Bot |
+| 完了報告 | inbox の worker_done（`payload.taskId` でタスクの下に並ぶ）。inbox から消えた古い報告はタスクの `result` から復元 | worker → Bot |
+| 自動化の実行 | `automations runs`（自動化の名前と担当 Bot は `automations list` と `bot list` から） | 自動化 → Bot |
+| 状態 | それ以外の status（Item の通知はオーナーの操作として表示） | オーナー/Bot → Bot |
+
+- 名前の解決：`orca_session_id:<id>` は `bot chats --bot <name> --all` のチャット id と同じなので Bot 名に変換。`run:<id>` 宛ては、その Run の返事を書いた Bot か、Run の dispatch を Item にリンクした Bot。分からないときは「コーディネーター」。
+- Item：`bot item list --bot <name> --all` の dispatch リンクと、通知の `payload.botItems` で、やり取りに Item のタイトルと状態（要対応・進行中・完了 など）を付けます。要対応の Item は先頭にまとめて表示。
+- 見えないもの：オーナーと Bot のチャットの会話そのもの（Orca のプラグイン API にも CLI にも全文はありません）、Run のタスクに残っていない worker への依頼文、Orca が inbox から消した古いメッセージ。
+
+## しくみ
+
+- `src/worker.ts`：パネルの `timeline.load` に答える Node worker。`orca` CLI を `execFile` で呼び（Orca 同梱の `resources/bin/orca(.exe)` を自動で探す。設定 `orcaPath` で上書き可）、15 秒キャッシュ。Bot 一覧・チャット・Run 一覧・自動化一覧は 5 分キャッシュ。
+- `src/sources.ts`：読み取り専用コマンドの許可リストと収集。`src/model.ts`：CLI の JSON → スレッドへの変換・フィルタ・日付（純粋関数）。
+- `src/panel.tsx`：components パネル。検索、Bot・種類の絞り込み、「要確認だけ」、「スキップされた自動化を隠す」、更新ボタン、見えている間の自動更新（設定 `refreshSeconds`、既定 60 秒、0 で停止）。
+- プラグイン API に Bot 間メッセージ・Items・自動化の実行履歴を読むメソッドはないため、worker（`trusted-worker`）から CLI を読んでいます。要求する権限は `settings:own` だけです。
+
+## 開発
+
+```sh
+orca plugin types .        # .orca/types を生成（tsconfig が参照）
+npx -p typescript tsc -p . --noEmit
+orca plugin test . --json  # src/*.test.ts(x)（架空データ src/fixtures.ts を使用）
+orca plugin check . --json # src/panel.check.ts の 3 シナリオ（timeline / empty / failed）
+orca plugin shot . --scenario timeline --json   # Orca のウィンドウを最小化した状態で
+```
+
+読み込み・有効化はオーナーの承認が必要です（`orca plugin dev watch .` が承認コマンドを表示します）。

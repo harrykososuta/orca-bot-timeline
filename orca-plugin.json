@@ -1,0 +1,47 @@
+{
+  "manifestVersion": 2,
+  "id": "bot-timeline",
+  "name": "Bot タイムライン",
+  "version": "0.1.0",
+  "description": "Bot どうしの依頼・質問・返事・完了報告と自動化の実行を、日ごとの時系列で読むだけのパネル。",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "bot-timeline",
+        "title": "Bot タイムライン",
+        "icon": "activity",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "refreshSeconds",
+        "title": "自動更新の間隔（秒）",
+        "description": "パネルが見えている間、この間隔で読み直します。0 で自動更新しません。",
+        "type": "integer",
+        "default": 60,
+        "minimum": 0,
+        "maximum": 3600
+      },
+      {
+        "key": "orcaPath",
+        "title": "orca コマンドの場所",
+        "description": "空のままなら、この Orca に同梱の orca を自動で探します。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
