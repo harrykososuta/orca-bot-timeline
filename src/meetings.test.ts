@@ -1,4 +1,5 @@
 import { assert, test } from 'orca/testing'
+import * as meetingsModule from './meetings'
 import { DECIDED_MEETING, FULL_MEETING, meetingFiles, RUNNING_MEETING } from './meeting-fixtures'
 import {
   ALL_TOPICS,
@@ -173,4 +174,57 @@ test('fitMeeting shortens long texts to stay under the bridge limit', () => {
   assert.ok(JSON.stringify(fitted).length <= 100_000)
   assert.equal(fitted.entries.length, 50)
   assert.match(fitted.entries[0].text, /以下省略/)
+})
+
+test('rounds in plain words; "2回目 反論" is the second round', () => {
+  const { roundLabel: label, normalizeRound: norm } = meetingsModule
+  assert.equal(label('1回目 意見'), '1回目の意見')
+  assert.equal(label('2回目 反論'), '2回目の反論')
+  assert.equal(norm('2回目 反論'), '2回目 相互レビュー')
+  assert.equal(label('まとめ'), 'まとめ')
+  assert.equal(label('オーナー判断'), 'オーナーの判断')
+  assert.equal(label('雑談'), '雑談')
+})
+
+test('agenda ids become names; URLs and words keep theirs', () => {
+  const agenda = [
+    { id: 't1', field: '心電図', title: 'AI が心電図から弁膜症を見つける時代（到達点と限界）' },
+    { id: 't4', field: 'AI', title: '医療 AI の論文の読み方：AUROC と外部検証' }
+  ]
+  const r = meetingsModule.resolveTopicIds
+  assert.equal(r('t1 と t4 を 1 本に', agenda), '「AI が心電図から弁膜症を見つける時代」と「医療 AI の論文の読み方」を 1 本に')
+  assert.equal(r('Mendako：t1→t4', agenda, 'field'), 'Mendako：「心電図案」→「AI案」')
+  assert.equal(r('**t1【心電図】を推す**', agenda, 'field'), '**「心電図案」を推す**')
+  assert.equal(r('- t4 AI**：論文', agenda, 'field'), '- 「AI案」**：論文')
+  assert.equal(r('see https://x.org/t1 and st1 and t10', agenda), 'see https://x.org/t1 and st1 and t10')
+})
+
+test('the collapsed view never ends inside a link or bold', () => {
+  const { previewMarkdown: pv } = meetingsModule
+  assert.deepEqual(pv('one\ntwo'), { preview: 'one\ntwo', cut: false })
+  assert.equal(pv('a\nb\nc\nd').preview, 'a\nb\nc …')
+  const link = pv('**bold ' + 'x'.repeat(10) + ' [label](https://example.org/very/long)', 3, 30)
+  assert.ok(link.cut && !link.preview.includes('[') && link.preview.split('**').length % 2 === 1, link.preview)
+})
+
+test('chat blocks: dividers where the round changes; one header per run of a speaker', () => {
+  const m = parseMeeting('x.json', JSON.stringify(FULL_MEETING))
+  assert.ok(!isBroken(m))
+  const blocks = meetingsModule.chatBlocks(m.entries, m.startedAt)
+  assert.deepEqual(
+    blocks.filter((b) => b.kind === 'divider').map((b) => (b as { label: string }).label),
+    ['議題提示', '1回目の意見', '2回目の反論', 'まとめ']
+  )
+  // TTS check speaks twice in a row in round 1: one group of two
+  const groups = blocks.filter((b) => b.kind === 'group') as { speaker: string; entries: unknown[] }[]
+  assert.ok(groups.some((g) => g.speaker === 'TTS check' && g.entries.length === 2))
+})
+
+test('decision: title, chosen as a sentence, outline as a list', () => {
+  const m = parseMeeting('x.json', JSON.stringify({ id: 'x', agenda: [{ id: 't1', title: 'AAAAAAAAAA タイトル' }], decision: { title: 'T', chosen: 't1 で作る', outline: ['a', 'b'] } }))
+  assert.ok(!isBroken(m))
+  assert.equal(m.decision?.title, 'T')
+  assert.deepEqual(m.decision?.steps, ['a', 'b'])
+  assert.deepEqual(meetingsModule.chosenIds(m), ['t1'])
+  assert.equal(meetingsModule.chosenSentence(m), '「AAAAAAAAAA タイトル」で作る')
 })

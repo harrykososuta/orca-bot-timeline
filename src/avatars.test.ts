@@ -4,11 +4,12 @@ import { avatarReader, botsRoots, parseBotJson, type AvatarFs } from './avatars'
 test('bot.json gives the mascot id and the background colour', () => {
   assert.deepEqual(parseBotJson('{"id":"x","name":"kawa","avatar":"mascot:E1","avatarColor":"#F8CFA8"}'), {
     name: 'kawa',
+    id: 'x',
     avatar: { mascot: 'E1', color: '#f8cfa8' }
   })
-  assert.deepEqual(parseBotJson('\uFEFF{"name":"TTS check","avatar":"mascot:I1"}'), { name: 'TTS check', avatar: { mascot: 'I1' } })
+  assert.deepEqual(parseBotJson('\uFEFF{"name":"TTS check","avatar":"mascot:I1"}'), { name: 'TTS check', id: '', avatar: { mascot: 'I1' } })
   // An uploaded picture or an odd value is not a mascot; the panel falls back to the initial.
-  assert.deepEqual(parseBotJson('{"name":"up","avatar":"upload:3","avatarColor":"blue"}'), { name: 'up', avatar: {} })
+  assert.deepEqual(parseBotJson('{"name":"up","avatar":"upload:3","avatarColor":"blue"}'), { name: 'up', id: '', avatar: {} })
   assert.equal(parseBotJson('not json'), null)
   assert.equal(parseBotJson('{"avatar":"mascot:E1"}'), null)
 })
@@ -72,4 +73,13 @@ test('no bot folder at all is not an error', () => {
   assert.deepEqual(r.avatars, {})
   assert.equal(r.source.ok, true)
   assert.equal(r.source.count, 0)
+})
+
+test('aliases: folder name and id lead to the bot.json name', () => {
+  const files: Record<string, { text: string; mtime: number }> = {
+    'R/antigravity/bot.json': { text: '{"id":"19f2","name":"Mendako","avatar":"mascot:G1"}', mtime: 1 },
+    'R/codex-2/bot.json': { text: '{"id":"0d6a","name":"Kani","avatar":"mascot:J1","avatarColor":"#f8cfa8"}', mtime: 1 }
+  }
+  const r = avatarReader(fakeFs(files, []), () => ['R'])()
+  assert.deepEqual(r.aliases, { antigravity: 'Mendako', '19f2': 'Mendako', 'bot:19f2': 'Mendako', 'codex-2': 'Kani', '0d6a': 'Kani', 'bot:0d6a': 'Kani' })
 })

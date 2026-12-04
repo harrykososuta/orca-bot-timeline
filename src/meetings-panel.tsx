@@ -20,21 +20,32 @@ import {
   RelativeTime,
   Row,
   Select,
+  Separator,
   set,
   settings,
   Skeleton,
   Stack,
+  Switch,
   Text,
+  update,
   type PanelContext
 } from 'orca'
 import { actorIcon, actorRole } from './icons'
 import {
   ALL_TOPICS,
+  chatBlocks,
+  chosenIds,
+  chosenSentence,
   clockLabel,
+  conclusion,
   filterByTopic,
-  groupByRound,
   meetingDateLabel,
+  previewMarkdown,
+  resolveTopicIds,
+  roundLabel,
+  shortTitle,
   sourceHref,
+  sourceLabel,
   STATUS_LABEL,
   type AgendaTopic,
   type Decision,
@@ -58,6 +69,12 @@ const loading = atom(false)
 const loadError = atom<string | null>(null)
 const selected = atom('selectedMeeting', '', { persist: 'plugin' })
 const topicFilter = atom('meetingTopic', ALL_TOPICS)
+/** Messages opened with 続きを読む, by `<file>#<index>`. */
+const expanded = atom<Record<string, boolean>>({})
+/** Reply lines whose quoted message is shown, by `<file>#<index>`. */
+const quotes = atom<Record<string, boolean>>({})
+/** Off: every message in full, so the conversation reads as it happened. */
+const foldLong = atom('meetingFoldLong', false, { persist: 'plugin' })
 
 let generation = 0
 
@@ -132,11 +149,6 @@ function asMarkdown(body: string): string {
   return body.replace(/\r\n/g, '\n').replace(/([^\n])\n(?!\n)/g, '$1  \n')
 }
 
-function oneLine(text: string, max = 60): string {
-  const t = text.replace(/\s+/g, ' ').trim()
-  return t.length > max ? t.slice(0, max) + '…' : t
-}
-
 function StatusBadge({ status }: { status: MeetingStatus }) {
   return <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
 }
@@ -151,7 +163,8 @@ function Icon({ src, size = 18 }: { src: string; size?: number }) {
 }
 
 function Mascot({ name, size }: { name: string; size?: number }) {
-  const src = actorIcon(name, read(data)?.avatars)
+  const d = read(data)
+  const src = actorIcon(name, d?.avatars, d?.avatarAliases)
   return <Icon src={src} size={size ?? (src.startsWith('assets/mascots/') ? 22 : 18)} />
 }
 
@@ -171,9 +184,10 @@ function Speaker({ name, role }: { name: string; role?: string }) {
   )
 }
 
+/** A topic by its title, never by its bare id. */
 function topicTitle(m: Meeting, id: string): string {
   const t = m.agenda.find((a) => a.id === id)
-  return t ? `${t.id} ${t.title}` : id
+  return t ? `「${shortTitle(t.title)}」` : resolveTopicIds(id, m.agenda)
 }
 
 // ---------- list ----------
@@ -238,7 +252,7 @@ function MeetingList({ d }: { d: MeetingsData }) {
     <Stack gap="sm">
       {waiting ? (
         <Callout tone="warning" title={`オーナーの判断待ちの会議 ${waiting} 件`} icon="bell">
-          <Text size="sm">開いて「判断のために」から読んでください。</Text>
+          <Text size="sm">開くと、一番上に「決まったこと・構成・理由・オーナーへの質問」が出ます。</Text>
         </Callout>
       ) : null}
       {d.meetings.length === 0 && d.broken.length === 0 ? (
@@ -256,7 +270,7 @@ function MeetingList({ d }: { d: MeetingsData }) {
 
 function MeetingHeader({ m }: { m: Meeting }) {
   return (
-    <Box border radius="md" padding="sm" gap="sm" background="card">
+    <Box border radius="md" padding="sm" gap="xs" background="card">
       <Heading level={3}>{m.title}</Heading>
       <Row gap="xs" wrap align="center">
         <StatusBadge status={m.status} />
@@ -269,19 +283,135 @@ function MeetingHeader({ m }: { m: Meeting }) {
           </Text>
         ) : null}
       </Row>
-      <Stack gap="xs">
+      <Row gap="sm" wrap align="center">
         {m.participants.map((p: Participant) => (
           <Speaker key={p.bot} name={p.bot} role={p.role || (p.bot === m.chair ? '議長' : '')} />
         ))}
-      </Stack>
+      </Row>
     </Box>
   )
 }
 
-function SourceLine({ source }: { source: string }) {
+/** Markdown with agenda ids replaced by titles. */
+function Prose({ m, text }: { m: Meeting; text: string }) {
+  return <Markdown content={asMarkdown(resolveTopicIds(text, m.agenda, 'field'))} />
+}
+
+function SectionLabel({ children }: { children: string }) {
+  return (
+    <Text size="xs" weight="semibold" muted>
+      {children}
+    </Text>
+  )
+}
+
+/** Disagreements and rejected topics: kept small, below the decision. */
+function DecisionDetails({ m, d }: { m: Meeting; d: Decision }) {
+  if (!d.disagreements.length && !d.rejected.length) return null
+  return (
+    <Stack gap="sm">
+        {d.disagreements.length ? (
+          <Stack gap="xs">
+            <SectionLabel>意見が分かれた点</SectionLabel>
+            {d.disagreements.map((x, i) => (
+              <Text key={i} size="sm">
+                {`・${resolveTopicIds(x, m.agenda, 'field')}`}
+              </Text>
+            ))}
+          </Stack>
+        ) : null}
+        {d.rejected.length ? (
+          <Stack gap="xs">
+            <SectionLabel>見送った候補</SectionLabel>
+            {d.rejected.map((r) => {
+              const t = m.agenda.find((a) => a.id === r.id)
+              return (
+                <Stack key={r.id || r.reason} gap="none">
+                  <Row gap="xs" align="center" wrap>
+                    {t?.field ? <Badge tone={FIELD_TONE[t.field] ?? 'neutral'}>{t.field}</Badge> : null}
+                    <Text size="sm" weight="medium">
+                      {t ? shortTitle(t.title) : r.id ? resolveTopicIds(r.id, m.agenda) : '（議題の指定なし）'}
+                    </Text>
+                  </Row>
+                  {r.reason ? (
+                    <Text size="xs" muted>
+                      {`理由：${resolveTopicIds(r.reason, m.agenda, 'field')}`}
+                    </Text>
+                  ) : null}
+                </Stack>
+              )
+            })}
+          </Stack>
+        ) : null}
+    </Stack>
+  )
+}
+
+/**
+ * The meeting in plain Japanese, pinned at the top like a channel header: what was decided, the
+ * outline, why (kawa's まとめ), what the owner is asked, then the smaller print.
+ */
+function Summary({ m }: { m: Meeting }) {
+  const d = m.decision
+  const why = conclusion(m)
+  if (!d && !why && m.status !== 'waiting-owner') return null
+  const sentence = d ? chosenSentence(m) : ''
+  const steps = d?.steps.length ? d.steps : []
+  const outline = d && !steps.length ? d.outline.trim() : ''
+  const waiting = m.status === 'waiting-owner'
+  return (
+    <Box border={waiting ? 'warning' : m.status === 'decided' ? 'success' : 'accent'} radius="md" padding="sm" gap="sm" background="card">
+      <Row gap="xs" align="center" wrap>
+        <Badge tone={waiting ? 'warning' : 'accent'}>この会議の結論</Badge>
+        <StatusBadge status={m.status} />
+      </Row>
+      {d?.title || sentence ? (
+        <Stack gap="xs">
+          <SectionLabel>決まったこと</SectionLabel>
+          {d?.title ? <Heading level={3}>{resolveTopicIds(d.title, m.agenda)}</Heading> : null}
+          {sentence ? <Text size="sm">{sentence}</Text> : null}
+        </Stack>
+      ) : (
+        <Text size="sm" muted>
+          まだ結論は書かれていません。
+        </Text>
+      )}
+      {d?.ownerDecision ? (
+        <Callout tone="success" title="オーナーの判断" icon="check">
+          <Text size="sm">{resolveTopicIds(d.ownerDecision, m.agenda)}</Text>
+        </Callout>
+      ) : waiting ? (
+        <Callout tone="warning" title="オーナーへの質問：これで作る／別の候補にする／見送る" icon="bell">
+          <Text size="sm">この会議はオーナーの判断待ちです。</Text>
+        </Callout>
+      ) : null}
+      {steps.length || outline || why || d?.disagreements.length || d?.rejected.length ? (
+        <Collapsible title="結論の詳細（構成案・理由・意見が分かれた点）" description="クリックで開く">
+          <Stack gap="sm">
+            {steps.length || outline ? (
+              <Stack gap="xs">
+                <SectionLabel>{steps.length ? `構成案（${steps.length} 枚）` : '構成案'}</SectionLabel>
+                <Prose m={m} text={steps.length ? steps.map((x, i) => `${i + 1}. ${x}`).join('\n') : outline} />
+              </Stack>
+            ) : null}
+            {why ? (
+              <Stack gap="xs">
+                <SectionLabel>{`なぜこの案か（${why.speaker} のまとめ）`}</SectionLabel>
+                <Prose m={m} text={why.text} />
+              </Stack>
+            ) : null}
+            {d ? <DecisionDetails m={m} d={d} /> : null}
+          </Stack>
+        </Collapsible>
+      ) : null}
+    </Box>
+  )
+}
+
+function SourceLink({ source }: { source: string }) {
   const href = sourceHref(source)
   return href ? (
-    <Link href={href}>{source}</Link>
+    <Link href={href}>{sourceLabel(source)}</Link>
   ) : (
     <Text size="xs" muted>
       {source}
@@ -289,250 +419,222 @@ function SourceLine({ source }: { source: string }) {
   )
 }
 
-function AgendaCard({ topic }: { topic: AgendaTopic }) {
+function AgendaRow({ topic, state }: { topic: AgendaTopic; state: 'chosen' | 'rejected' | '' }) {
+  const details = topic.why || topic.sources.length
   return (
-    <Box border radius="sm" padding="sm" gap="xs" background="card">
-      <Row gap="xs" wrap align="center">
+    <Stack gap="none">
+      <Row gap="xs" align="center" wrap>
         {topic.field ? <Badge tone={FIELD_TONE[topic.field] ?? 'neutral'}>{topic.field}</Badge> : null}
-        <Text size="xs" muted>
-          {topic.id}
-        </Text>
-        <Text size="sm" weight="semibold">
+        {state === 'chosen' ? <Badge tone="success">採用</Badge> : state === 'rejected' ? <Badge tone="neutral">見送り</Badge> : null}
+        <Text size="sm" weight="medium">
           {topic.title}
         </Text>
       </Row>
-      {topic.why ? <Text size="sm">{topic.why}</Text> : null}
-      {topic.sources.length ? (
-        <Stack gap="none">
-          {topic.sources.map((s, i) => (
-            <SourceLine key={`${i}-${s}`} source={s} />
-          ))}
-        </Stack>
+      {details ? (
+        <Collapsible title="候補にした理由と出典">
+          <Stack gap="xs">
+            {topic.why ? <Text size="sm">{topic.why}</Text> : null}
+            {topic.sources.length ? (
+              <Row gap="sm" wrap align="center">
+                <Text size="xs" muted>
+                  出典
+                </Text>
+                {topic.sources.map((s, i) => (
+                  <SourceLink key={`${i}-${s}`} source={s} />
+                ))}
+              </Row>
+            ) : null}
+          </Stack>
+        </Collapsible>
+      ) : null}
+    </Stack>
+  )
+}
+
+function Agenda({ m }: { m: Meeting }) {
+  const chosen = chosenIds(m)
+  const rejected = new Set(m.decision?.rejected.map((r) => r.id) ?? [])
+  return (
+    <Collapsible title={`候補だった議題（${m.agenda.length} 件）`} description="候補にした理由と出典">
+      <Stack gap="xs">
+        {m.agenda.length ? (
+          m.agenda.map((t) => <AgendaRow key={t.id} topic={t} state={chosen.includes(t.id) ? 'chosen' : rejected.has(t.id) ? 'rejected' : ''} />)
+        ) : (
+          <Text size="sm" muted>
+            まだ議題はありません。
+          </Text>
+        )}
+      </Stack>
+    </Collapsible>
+  )
+}
+
+const entryKey = (m: Meeting, e: MeetingEntry) => `${m.file}#${e.index}`
+
+function toggle(a: typeof expanded, key: string): void {
+  update(a, (prev) => ({ ...prev, [key]: !prev[key] }))
+}
+
+/** "↳ Kani の 1回目の意見への返事"; pressing it shows the start of that message here. */
+function ReplyLine({ m, e }: { m: Meeting; e: MeetingEntry }) {
+  const to = m.entries.find((x) => x.index === e.replyTo)
+  const key = entryKey(m, e)
+  const open = !!read(quotes)[key]
+  if (!to) {
+    return (
+      <Text size="xs" muted>
+        ↳ 前の発言への返事（元の発言が見つかりません）
+      </Text>
+    )
+  }
+  const quote = open ? previewMarkdown(to.text, 6, 600) : previewMarkdown(to.text, 1, 90)
+  return (
+    <Box border radius="sm" paddingX="sm" paddingY="xs" background="muted" gap="xs">
+      <Row gap="xs" align="center" wrap>
+        <Mascot name={to.speaker} size={16} />
+        <Text size="xs" weight="medium">{`↳ ${to.speaker} の ${roundLabel(to.round)}への返事`}</Text>
+        <Text size="xs" muted>
+          {clockLabel(to.at, m.startedAt)}
+        </Text>
+      </Row>
+      <Prose m={m} text={quote.preview} />
+      {quote.cut || open ? (
+        <Row>
+          <Link onPress={() => toggle(quotes, key)}>{open ? '引用を短くする' : '引用をもっと見る'}</Link>
+        </Row>
       ) : null}
     </Box>
   )
 }
 
-function Agenda({ m }: { m: Meeting }) {
+/** One message body: the whole text, or with 先頭だけ表示 on, the first lines and 続きを読む. */
+function MessageBody({ m, e }: { m: Meeting; e: MeetingEntry }) {
+  const key = entryKey(m, e)
+  const open = !!read(expanded)[key]
+  const folded = previewMarkdown(e.text)
+  const cut = read(foldLong) && folded.cut
+  const preview = folded.preview
   return (
     <Stack gap="xs">
-      <Heading level={3}>{`議題（候補 ${m.agenda.length} 件）`}</Heading>
-      {m.agenda.length ? (
-        m.agenda.map((t) => <AgendaCard key={t.id} topic={t} />)
-      ) : (
-        <Text size="sm" muted>
-          まだ議題はありません。
-        </Text>
-      )}
-    </Stack>
-  )
-}
-
-function ReplyQuote({ m, target }: { m: Meeting; target: number }) {
-  const to = m.entries.find((e) => e.index === target)
-  if (!to) {
-    return (
-      <Text size="xs" muted>
-        {`↩ #${target + 1} への返答（元の発言が見つかりません）`}
-      </Text>
-    )
-  }
-  return (
-    <Box border radius="sm" paddingX="sm" paddingY="xs" background="muted" gap="none">
-      <Row gap="xs" align="center" wrap>
-        <Text size="xs" muted>
-          {`↩ #${to.index + 1}`}
-        </Text>
-        <Mascot name={to.speaker} size={16} />
-        <Text size="xs" weight="medium">
-          {`${to.speaker} への返答`}
-        </Text>
-      </Row>
-      <Text size="xs" muted>
-        {`「${oneLine(to.text)}」`}
-      </Text>
-    </Box>
-  )
-}
-
-function EntryCard({ m, e }: { m: Meeting; e: MeetingEntry }) {
-  const conclusion = e.stance === '結論'
-  return (
-    <Box border={conclusion ? 'accent' : true} radius="md" padding="sm" gap="xs" background="card">
-      <Row justify="between" align="center" gap="xs">
-        <Row gap="xs" align="center" wrap>
-          <Speaker name={e.speaker} />
-          {e.stance ? <Badge tone={STANCE_TONE[e.stance] ?? 'neutral'}>{e.stance}</Badge> : null}
-        </Row>
-        <Text size="xs" muted>
-          {`#${e.index + 1} ・ ${clockLabel(e.at, m.startedAt)}`}
-        </Text>
-      </Row>
       {e.topic ? (
         <Text size="xs" muted>
           {`議題：${topicTitle(m, e.topic)}`}
         </Text>
       ) : null}
-      {e.replyTo !== undefined ? <ReplyQuote m={m} target={e.replyTo} /> : null}
-      <Markdown content={asMarkdown(e.text)} />
-    </Box>
+      {e.replyTo !== undefined ? <ReplyLine m={m} e={e} /> : null}
+      <Prose m={m} text={open || !cut ? e.text : preview} />
+      {cut ? (
+        <Row>
+          <Link onPress={() => toggle(expanded, key)}>{open ? '折りたたむ' : '続きを読む'}</Link>
+        </Row>
+      ) : null}
+    </Stack>
   )
 }
 
-function Timeline({ m }: { m: Meeting }) {
+const AVATAR = 32
+
+/** Slack-style: the mascot on the left, a header line, then each message of the run. */
+function MessageGroup({ m, speaker, entries }: { m: Meeting; speaker: string; entries: MeetingEntry[] }) {
+  const role = m.participants.find((p) => p.bot === speaker)?.role || (speaker === m.chair ? '議長' : '')
+  return (
+    <Row gap="sm" align="start">
+      <Box width={AVATAR} height={AVATAR} shrink={false}>
+        <Image src={actorIcon(speaker, read(data)?.avatars, read(data)?.avatarAliases)} alt="" size="full" fit="contain" rounded />
+      </Box>
+      <Box grow gap="sm" minWidth={0}>
+        {entries.map((e, i) => (
+          <Stack key={e.index} gap="xs">
+            <Row gap="xs" align="center" wrap>
+              {i === 0 ? (
+                <>
+                  <Text weight="semibold">{speaker}</Text>
+                  {role ? (
+                    <Text size="xs" muted>
+                      {role}
+                    </Text>
+                  ) : null}
+                </>
+              ) : null}
+              <Text size="xs" muted>
+                {clockLabel(e.at, m.startedAt)}
+              </Text>
+              {e.stance && e.stance !== '結論' ? <Badge tone={STANCE_TONE[e.stance] ?? 'neutral'}>{e.stance}</Badge> : null}
+            </Row>
+            <MessageBody m={m} e={e} />
+          </Stack>
+        ))}
+      </Box>
+    </Row>
+  )
+}
+
+function Divider({ label }: { label: string }) {
+  return (
+    <Row gap="sm" align="center">
+      <Box grow>
+        <Separator />
+      </Box>
+      <Text size="xs" weight="medium" muted>
+        {label}
+      </Text>
+      <Box grow>
+        <Separator />
+      </Box>
+    </Row>
+  )
+}
+
+function Chat({ m }: { m: Meeting }) {
   const topic = read(topicFilter)
   const valid = topic === ALL_TOPICS || m.agenda.some((a) => a.id === topic)
   const shownTopic = valid ? topic : ALL_TOPICS
   const entries = filterByTopic(m.entries, shownTopic)
-  const groups = groupByRound(entries)
-  const options = [{ value: ALL_TOPICS, label: 'すべての議題' }, ...m.agenda.map((a) => ({ value: a.id, label: `${a.id} ${a.title}` }))]
+  const blocks = chatBlocks(entries, m.startedAt)
+  const options = [{ value: ALL_TOPICS, label: 'すべての議題' }, ...m.agenda.map((a) => ({ value: a.id, label: `${a.field ? `${a.field}：` : ''}${shortTitle(a.title)}` }))]
   return (
     <Stack gap="sm">
-      <Heading level={3}>タイムライン</Heading>
-      {m.agenda.length ? (
-        <Select label="議題で絞り込み" labelHidden value={shownTopic} options={options} onChange={(v) => set(topicFilter, v)} />
-      ) : null}
+      <Row justify="between" align="center" gap="sm" wrap>
+        <Heading level={3}>{`会議の会話（${m.entries.length} 件）`}</Heading>
+        <Row gap="sm" align="center" wrap>
+          <Switch label="長い発言は先頭だけ表示" checked={read(foldLong)} onChange={(v) => set(foldLong, v)} />
+          {m.agenda.length && m.entries.some((e) => e.topic) ? (
+            <Box minWidth={160}>
+              <Select label="議題で絞り込み" labelHidden value={shownTopic} options={options} onChange={(v) => set(topicFilter, v)} />
+            </Box>
+          ) : null}
+        </Row>
+      </Row>
       {m.skipped ? (
         <Text size="xs" muted>
           {`読めない発言 ${m.skipped} 件は表示していません。`}
         </Text>
       ) : null}
-      {groups.length === 0 ? (
+      {blocks.length === 0 ? (
         <EmptyState
           icon="search"
           title={m.entries.length ? 'この議題の発言はありません' : 'まだ発言はありません'}
           description={m.entries.length ? '「すべての議題」に戻すと全部の発言が見えます。' : '会議が進むと、ここに発言が並びます。'}
         />
       ) : (
-        groups.map((g, i) => (
-          <Stack key={g.round} gap="xs">
-            <Row gap="xs" align="center">
-              <Badge tone="neutral">{String(i + 1)}</Badge>
-              <Text weight="semibold">{g.round}</Text>
-              <Text size="xs" muted>
-                {`${g.entries.length} 件`}
-              </Text>
-            </Row>
-            {g.entries.map((e) =>
-              e.replyTo !== undefined ? (
-                <Row key={e.index} gap="xs" align="start">
-                  <Text muted>↳</Text>
-                  <Box grow>
-                    <EntryCard m={m} e={e} />
-                  </Box>
-                </Row>
-              ) : (
-                <EntryCard key={e.index} m={m} e={e} />
-              )
-            )}
-          </Stack>
-        ))
+        blocks.map((b) => (b.kind === 'divider' ? <Divider key={b.key} label={b.label} /> : <MessageGroup key={b.key} m={m} speaker={b.speaker} entries={b.entries} />))
       )}
     </Stack>
   )
 }
 
-function DecisionBody({ m, d }: { m: Meeting; d: Decision }) {
-  return (
-    <Stack gap="sm">
-      {d.ownerDecision ? (
-        <Stack gap="xs">
-          <Text weight="semibold">オーナーの判断</Text>
-          <Text size="sm">{d.ownerDecision}</Text>
-        </Stack>
-      ) : null}
-      <Stack gap="xs">
-        <Text weight="semibold">採用案</Text>
-        {d.chosen.length ? (
-          d.chosen.map((id) => (
-            <Row key={id} gap="xs" align="center" wrap>
-              <Badge tone="success">採用</Badge>
-              <Text size="sm" weight="medium">
-                {topicTitle(m, id)}
-              </Text>
-            </Row>
-          ))
-        ) : (
-          <Text size="sm" muted>
-            まだありません。
-          </Text>
-        )}
-      </Stack>
-      {d.disagreements.length ? (
-        <Stack gap="xs">
-          <Text weight="semibold">意見が分かれた点</Text>
-          {d.disagreements.map((x, i) => (
-            <Row key={i} gap="xs" align="start">
-              <Badge tone="warning">{`論点 ${i + 1}`}</Badge>
-              <Text size="sm">{x}</Text>
-            </Row>
-          ))}
-        </Stack>
-      ) : null}
-      {d.rejected.length ? (
-        <Stack gap="xs">
-          <Text weight="semibold">見送り</Text>
-          {d.rejected.map((r) => (
-            <Stack key={r.id || r.reason} gap="none">
-              <Row gap="xs" align="center" wrap>
-                <Badge tone="neutral">見送り</Badge>
-                <Text size="sm" weight="medium">
-                  {r.id ? topicTitle(m, r.id) : '（議題の指定なし）'}
-                </Text>
-              </Row>
-              {r.reason ? (
-                <Text size="xs" muted>
-                  {`理由：${r.reason}`}
-                </Text>
-              ) : null}
-            </Stack>
-          ))}
-        </Stack>
-      ) : null}
-      {d.outline.trim() ? (
-        <Stack gap="xs">
-          <Text weight="semibold">構成案</Text>
-          <Markdown content={asMarkdown(d.outline)} />
-        </Stack>
-      ) : null}
-    </Stack>
-  )
-}
-
-function DecisionView({ m }: { m: Meeting }) {
-  const d = m.decision
-  if (m.status === 'waiting-owner') {
-    return (
-      <Callout tone="warning" title="判断のために：オーナーの判断待ち" icon="bell">
-        {d ? <DecisionBody m={m} d={d} /> : <Text size="sm">kawa のまとめがまだ書かれていません。タイムラインの「まとめ」を見てください。</Text>}
-      </Callout>
-    )
-  }
-  if (!d) return null
-  return (
-    <Stack gap="xs">
-      <Heading level={3}>決定</Heading>
-      <Box border={m.status === 'decided' ? 'success' : true} radius="md" padding="sm" background="card">
-        <DecisionBody m={m} d={d} />
-      </Box>
-    </Stack>
-  )
-}
-
 function MeetingView({ m }: { m: Meeting }) {
-  const waiting = m.status === 'waiting-owner'
   return (
     <Stack gap="md">
       <MeetingHeader m={m} />
-      {waiting ? <DecisionView m={m} /> : null}
+      <Summary m={m} />
       {m.status === 'running' ? (
         <Callout tone="accent" title="会議は進行中です" icon="info">
-          <Text size="sm">{`この画面は見えている間、最長 ${MAX_MEETING_REFRESH_SECONDS} 秒ごとに読み直します。`}</Text>
+          <Text size="sm">{`この画面は見えている間、最長 ${MAX_MEETING_REFRESH_SECONDS} 秒ごとに読み直します。新しい発言は一番下に増えます。`}</Text>
         </Callout>
       ) : null}
+      <Chat m={m} />
       <Agenda m={m} />
-      <Timeline m={m} />
-      {waiting ? null : <DecisionView m={m} />}
     </Stack>
   )
 }

@@ -79,3 +79,17 @@ test('every mascot is drawn on every avatar colour', () => {
     }
   }
 })
+
+test('a renamed bot keeps its mascot: by name, letter case, folder name or id', async () => {
+  const { resolveBotName } = await import('./icons')
+  const avatars = { Mendako: { mascot: 'G1' }, Kani: { mascot: 'J1', color: '#f8cfa8' } }
+  const aliases = { antigravity: 'Mendako', 'codex-2': 'Kani', 'id-k': 'Kani', 'bot:id-k': 'Kani' }
+  assert.equal(resolveBotName('Mendako', avatars, aliases), 'Mendako')
+  assert.equal(resolveBotName('mendako', avatars, aliases), 'Mendako')
+  assert.equal(resolveBotName('Antigravity', avatars, aliases), 'Mendako')
+  assert.equal(resolveBotName('codex-2', avatars, aliases), 'Kani')
+  assert.equal(resolveBotName('bot:id-k', avatars, aliases), 'Kani')
+  assert.equal(resolveBotName('Nobody', avatars, aliases), null)
+  assert.equal(actorIcon('Antigravity', avatars, aliases), 'assets/mascots/G1-b3dbf4.png')
+  assert.ok(actorIcon('Nobody', avatars, aliases).startsWith('assets/actors/bot-'), 'letter badge when no bot matches')
+})

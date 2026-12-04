@@ -60,10 +60,33 @@ export function mascotIcon(avatar: BotAvatar | undefined): string | null {
   return `assets/mascots/${id}-${avatarColor(avatar.color).slice(1)}.png`
 }
 
-export function actorIcon(name: string, avatars?: Record<string, BotAvatar>): string {
+const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key)
+
+/**
+ * The bot.json name `name` stands for: the name itself, the same name in other letter case, or a
+ * folder name / bot id the bot is known by (`aliases`, lower-cased keys). Null when no bot matches.
+ */
+export function resolveBotName(name: string, avatars?: Record<string, BotAvatar>, aliases?: Record<string, string>): string | null {
+  if (!avatars) return null
+  const n = name.trim()
+  if (!n) return null
+  if (own(avatars, n)) return n
+  const lower = n.toLowerCase()
+  const sameName = Object.keys(avatars).find((k) => k.toLowerCase() === lower)
+  if (sameName) return sameName
+  if (aliases) {
+    for (const key of [lower, lower.replace(/^bot:/, '')]) {
+      if (own(aliases, key) && own(avatars, aliases[key])) return aliases[key]
+    }
+  }
+  return null
+}
+
+export function actorIcon(name: string, avatars?: Record<string, BotAvatar>, aliases?: Record<string, string>): string {
   const role = actorRole(name)
   if (role !== 'bot') return `assets/actors/${role}.png`
-  const mascot = avatars && Object.prototype.hasOwnProperty.call(avatars, name) ? mascotIcon(avatars[name]) : null
+  const bot = resolveBotName(name, avatars, aliases)
+  const mascot = bot && avatars ? mascotIcon(avatars[bot]) : null
   if (mascot) return mascot
   const initial = botInitial(name)
   return `assets/actors/bot-${botColor(name)}${initial ? `-${initial}` : ''}.png`

@@ -207,7 +207,8 @@ function Icon({ src, size = 18 }: { src: string; size?: number }) {
 function Actor({ name }: { name: string }) {
   const role = actorRole(name)
   // A bot's Orca mascot (from its bot.json) when we have one, else the coloured initial.
-  const src = actorIcon(name, read(data)?.avatars)
+  const d = read(data)
+  const src = actorIcon(name, d?.avatars, d?.avatarAliases)
   return (
     <Row gap="xs" align="center">
       <Icon src={src} size={src.startsWith('assets/mascots/') ? 20 : 18} />

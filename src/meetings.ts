@@ -45,9 +45,15 @@ export interface MeetingEntry {
 }
 
 export interface Decision {
+  /** The video's working title (optional in the file). */
+  title?: string
+  /** Agenda ids, or a sentence that may name agenda ids ("t1 と t4 を 1 本にまとめる"). */
   chosen: string[]
   rejected: { id: string; reason: string }[]
+  /** The outline when the file gives it as one Markdown text. */
   outline: string
+  /** The outline when the file gives it as a list, one slide or part per item. */
+  steps: string[]
   disagreements: string[]
   ownerDecision?: string
 }
@@ -92,6 +98,8 @@ export interface MeetingsData {
   /** The meeting the panel asked for, in full; null when none was asked for or it is gone. */
   selected: Meeting | null
   avatars?: Record<string, BotAvatar>
+  /** Folder names and ids (lower-cased) → bot.json name, so a renamed bot keeps its mascot. */
+  avatarAliases?: Record<string, string>
   folder: string
   sources: SourceStatus[]
   fetchedAt: number
@@ -210,6 +218,7 @@ export function parseMeeting(file: string, text: string, mtime = 0): Meeting | B
   const d = obj(o.decision)
   if (d) {
     const list = (v: unknown) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).map((x) => str(x).trim()).filter(Boolean)
+    const outlineList = Array.isArray(d.outline)
     decision = {
       chosen: list(d.chosen),
       rejected: (Array.isArray(d.rejected) ? d.rejected : [])
@@ -218,12 +227,15 @@ export function parseMeeting(file: string, text: string, mtime = 0): Meeting | B
           return ro ? { id: str(ro.id).trim(), reason: str(ro.reason).trim() } : { id: str(r).trim(), reason: '' }
         })
         .filter((r) => r.id || r.reason),
-      outline: str(d.outline),
+      outline: outlineList ? '' : str(d.outline),
+      steps: outlineList ? list(d.outline) : [],
       disagreements: list(d.disagreements)
     }
     const owner = str(d.ownerDecision).trim()
     if (owner) decision.ownerDecision = owner
-    if (!decision.chosen.length && !decision.rejected.length && !decision.outline.trim() && !decision.disagreements.length && !owner) decision = null
+    const title = str(d.title).trim()
+    if (title) decision.title = title
+    if (!title && !decision.chosen.length && !decision.rejected.length && !decision.outline.trim() && !decision.steps.length && !decision.disagreements.length && !owner) decision = null
   }
 
   const startedAt = time(o.startedAt) || keyed[0]?.e.at || fileDate(file) || mtime
@@ -282,10 +294,102 @@ export function groupByRound(entries: readonly MeetingEntry[]): RoundGroup[] {
   return order.filter((r) => groups.has(r)).map((round) => ({ round, entries: groups.get(round)! }))
 }
 
-/** Tolerates spacing differences ("1回目意見", "2 回目 相互レビュー"). */
+/**
+ * Tolerates spacing and wording differences: "1回目意見", "2 回目 相互レビュー" and "2回目 反論" are
+ * the same rounds as in the README.
+ */
 export function normalizeRound(round: string): string {
   const squash = (s: string) => s.replace(/\s+/g, '')
-  return ROUNDS.find((r) => squash(r) === squash(round)) ?? (round.trim() || OTHER_ROUND)
+  const r = squash(round)
+  const exact = ROUNDS.find((x) => squash(x) === r)
+  if (exact) return exact
+  if (/^(1|１|一)回目/.test(r)) return ROUNDS[1]
+  if (/^(2|２|二)回目/.test(r)) return ROUNDS[2]
+  if (/^(まとめ|結論)/.test(r)) return ROUNDS[3]
+  if (/^(オーナー|owner)/i.test(r)) return ROUNDS[4]
+  if (/^議題/.test(r)) return ROUNDS[0]
+  return round.trim() || OTHER_ROUND
+}
+
+const ROUND_WORDS: Record<string, string> = {
+  議題提示: '議題提示',
+  '1回目 意見': '1回目の意見',
+  '2回目 相互レビュー': '2回目の反論',
+  まとめ: 'まとめ',
+  オーナー判断: 'オーナーの判断'
+}
+
+/** A round in plain words: 議題提示, 1回目の意見, 2回目の反論, まとめ, オーナーの判断. */
+export function roundLabel(round: string): string {
+  const r = normalizeRound(round)
+  return ROUND_WORDS[r] ?? r
+}
+
+/** kawa's conclusion: the last entry of the まとめ round; null before there is one. */
+export function conclusion(m: Pick<Meeting, 'entries'>): MeetingEntry | null {
+  for (let i = m.entries.length - 1; i >= 0; i--) if (normalizeRound(m.entries[i].round) === 'まとめ') return m.entries[i]
+  return null
+}
+
+/** A topic's title short enough to sit in a sentence: up to the first bracket or colon. */
+export function shortTitle(title: string, max = 40): string {
+  const t = title.trim()
+  let cut = t.length
+  for (const sep of ['（', '(', '：', ':', ' ── ', '——']) {
+    const i = t.indexOf(sep)
+    if (i >= 8 && i < cut) cut = i
+  }
+  const s = t.slice(0, cut).trim()
+  return s.length > max ? s.slice(0, max - 1) + '…' : s
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Replaces agenda ids written in a text ("t1 と t4", "t1→t4", "t1【心電図】") so the owner never
+ * has to look an id up. Ids inside URLs and words stay.
+ * - `title`: the topic's short title in 「」 (for the decision headline and lists).
+ * - `field`: a short name 「心電図案」 from the topic's field when no other topic shares it, so the
+ *   bots' messages stay readable; a field written right after the id ("t1【心電図】") is dropped.
+ */
+export function resolveTopicIds(text: string, agenda: readonly Pick<AgendaTopic, 'id' | 'title' | 'field'>[], style: 'title' | 'field' = 'title'): string {
+  const ids = agenda.map((a) => a.id).filter(Boolean)
+  if (!ids.length || !text) return text
+  const fieldCount = new Map<string, number>()
+  for (const a of agenda) if (a.field) fieldCount.set(a.field, (fieldCount.get(a.field) ?? 0) + 1)
+  const byId = new Map(agenda.map((a) => [a.id.toLowerCase(), a]))
+  const pattern = [...ids].sort((a, b) => b.length - a.length).map(escapeRe).join('|')
+  const re = new RegExp(`(?<![A-Za-z0-9_/.#=?&%~-])(${pattern})(?![A-Za-z0-9_])`, 'gi')
+  const MARK = '\u0001'
+  return (
+    text
+      .replace(re, (whole, id: string) => {
+        const a = byId.get(id.toLowerCase())
+        if (!a) return whole
+        const byField = style === 'field' && a.field && fieldCount.get(a.field) === 1
+        if (!byField) return `${MARK}「${shortTitle(a.title)}」${MARK}`
+        return `${MARK}「${a.field}案」${MARK}`
+      })
+      // "「心電図案」【心電図】", "「VA案」 VA**" say the field twice: keep one.
+      .replace(/「([^「」\u0001]+)案」\u0001\s*(?:【\1】|（\1）|\(\1\)|\1(?=\*\*|[：:\s）)]|$))/g, '「$1案」\u0001')
+      // "t1 と t4" reads "「A」と「B」": the 「」 already set the name apart from Japanese
+      // around it. A space next to ASCII (a Markdown "- t1") stays.
+      .replace(new RegExp(`([^\x00-\x7F]) ${MARK}`, 'g'), '$1')
+      .replace(new RegExp(`${MARK} (?=[^\x00-\x7F])`, 'g'), '')
+      .replace(new RegExp(MARK, 'g'), '')
+  )
+}
+
+/** A source's link label: the site's domain ("imperial.ac.uk"), a PMID or a DOI. */
+export function sourceLabel(source: string): string {
+  const s = source.trim()
+  const url = s.match(/^https?:\/\/([^/?#\s]+)/i)
+  if (url) return url[1].replace(/^www\./i, '').toLowerCase()
+  const pmid = s.match(/^(?:PMID[:：]?\s*)?(\d{5,9})$/i)
+  if (pmid) return `PMID ${pmid[1]}`
+  const doi = s.match(/^(?:doi[:：]?\s*)?(10\.\d{4,9}\/\S+)$/i)
+  if (doi) return `DOI ${doi[1].length > 30 ? doi[1].slice(0, 29) + '…' : doi[1]}`
+  return s
 }
 
 export const ALL_TOPICS = 'all'
@@ -375,7 +479,12 @@ export function fitMeeting(m: Meeting, maxBytes = 900_000): Meeting {
   return out
 }
 
-export function loadMeetings(read: MeetingsReader, folder: string, selected: string | null | undefined, avatars?: () => { avatars: Record<string, BotAvatar>; source: SourceStatus }): MeetingsData {
+export function loadMeetings(
+  read: MeetingsReader,
+  folder: string,
+  selected: string | null | undefined,
+  avatars?: () => { avatars: Record<string, BotAvatar>; aliases?: Record<string, string>; source: SourceStatus }
+): MeetingsData {
   const sources: MeetingsData['sources'] = []
   let list: ReturnType<MeetingsReader>
   try {
@@ -389,10 +498,12 @@ export function loadMeetings(read: MeetingsReader, folder: string, selected: str
   }
   sources.push(list.source)
   let pictures: MeetingsData['avatars'] = {}
+  let aliases: MeetingsData['avatarAliases'] = {}
   if (avatars) {
     try {
       const a = avatars()
       pictures = a.avatars
+      aliases = a.aliases ?? {}
       sources.push(a.source)
     } catch (err) {
       sources.push({ id: 'avatars', label: 'Bot のアバター（bot.json）', ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -404,9 +515,105 @@ export function loadMeetings(read: MeetingsReader, folder: string, selected: str
     broken: list.broken,
     selected: chosen ? fitMeeting(chosen) : null,
     avatars: pictures,
+    avatarAliases: aliases,
     folder,
     sources,
     fetchedAt: Date.now()
   })
 }
 
+
+// ---------- chat view ----------
+
+export type ChatBlock =
+  | { kind: 'divider'; key: string; label: string }
+  | { kind: 'group'; key: string; speaker: string; entries: MeetingEntry[] }
+
+/** Messages from the same speaker this close together share one header, as in Slack. */
+export const GROUP_GAP_MS = 10 * 60_000
+
+function dayLabel(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getMonth() + 1}/${d.getDate()}（${'日月火水木金土'[d.getDay()]}）`
+}
+
+/**
+ * Entries (in time order) → a chat stream: a thin divider where the round (or the day) changes,
+ * and runs of messages by the same speaker in the same round grouped under one header.
+ */
+export function chatBlocks(entries: readonly MeetingEntry[], meetingStart = 0, gapMs = GROUP_GAP_MS): ChatBlock[] {
+  const out: ChatBlock[] = []
+  let round = ''
+  let day = meetingStart ? new Date(meetingStart).toDateString() : ''
+  let group: Extract<ChatBlock, { kind: 'group' }> | null = null
+  for (const e of entries) {
+    const r = roundLabel(e.round)
+    const d = e.at ? new Date(e.at).toDateString() : day
+    if (r !== round || d !== day) {
+      const label = d !== day && e.at ? `${dayLabel(e.at)}・${r}` : r
+      out.push({ kind: 'divider', key: `d${e.index}`, label })
+      round = r
+      day = d
+      group = null
+    }
+    const last = group?.entries.at(-1)
+    if (group && last && group.speaker === e.speaker && (!e.at || !last.at || e.at - last.at <= gapMs)) {
+      group.entries.push(e)
+    } else {
+      group = { kind: 'group', key: `g${e.index}`, speaker: e.speaker, entries: [e] }
+      out.push(group)
+    }
+  }
+  return out
+}
+
+/**
+ * The first lines of a Markdown message for the collapsed view: up to `lines` non-empty lines and
+ * `chars` characters, never ending inside a link, bold or code span. `cut` says whether
+ * anything was left out.
+ */
+export function previewMarkdown(text: string, lines = 3, chars = 200): { preview: string; cut: boolean } {
+  const all = text.replace(/\r\n/g, '\n').trim()
+  const kept: string[] = []
+  let nonEmpty = 0
+  for (const line of all.split('\n')) {
+    if (nonEmpty >= lines) break
+    kept.push(line)
+    if (line.trim()) nonEmpty++
+  }
+  let p = kept.join('\n').trimEnd()
+  if (p.length > chars) {
+    p = p.slice(0, chars)
+    // A link cut in half shows as raw brackets: drop the unfinished one.
+    p = p.replace(/\[[^\]\n]*(\]\([^)\n]*)?$/, '').replace(/\]\([^)\n]*$/, '').trimEnd()
+  }
+  const cut = p.length < all.length
+  if (cut) {
+    if ((p.match(/\*\*/g) ?? []).length % 2) p += '**'
+    if ((p.replace(/```/g, '').match(/`/g) ?? []).length % 2) p += '`'
+    p += ' …'
+  }
+  return { preview: p, cut }
+}
+
+/** Agenda ids the decision chose: listed as ids, or named in the chosen sentence. */
+export function chosenIds(m: Pick<Meeting, 'agenda' | 'decision'>): string[] {
+  const d = m.decision
+  if (!d) return []
+  const ids = new Set<string>()
+  for (const c of d.chosen) {
+    for (const a of m.agenda) {
+      if (c === a.id || new RegExp(`(?<![A-Za-z0-9_/.#=?&%~-])${escapeRe(a.id)}(?![A-Za-z0-9_])`, 'i').test(c)) ids.add(a.id)
+    }
+  }
+  return m.agenda.filter((a) => ids.has(a.id)).map((a) => a.id)
+}
+
+/** The decision as one plain sentence, ids resolved to titles. */
+export function chosenSentence(m: Pick<Meeting, 'agenda' | 'decision'>): string {
+  const d = m.decision
+  if (!d || !d.chosen.length) return ''
+  const byId = new Map(m.agenda.map((a) => [a.id, a]))
+  if (d.chosen.every((c) => byId.has(c))) return `${d.chosen.map((c) => `「${shortTitle(byId.get(c)!.title)}」`).join('と')}で作る`
+  return d.chosen.map((c) => resolveTopicIds(c, m.agenda)).join('。')
+}

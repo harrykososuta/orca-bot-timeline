@@ -114,6 +114,8 @@ export interface TimelineData {
   fetchedAt: number
   /** Bot name → its avatar (from bot.json). Bots missing here get the initial badge. */
   avatars?: Record<string, BotAvatar>
+  /** Folder names and ids (lower-cased) → bot.json name, so a renamed bot keeps its mascot. */
+  avatarAliases?: Record<string, string>
   /** The worker is re-reading in the background; this answer is the last one it had. */
   refreshing?: boolean
   /** What is still being read, in Japanese. */

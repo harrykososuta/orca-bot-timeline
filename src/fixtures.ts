@@ -252,12 +252,26 @@ export function fixtureCli(calls: string[][] = []): CliRunner {
 /** What the bots' bot.json files say about their pictures (Topic research has none we know). */
 export const fixtureAvatars: Record<string, BotAvatar> = {
   kawa: { mascot: 'E1', color: '#f8cfa8' },
-  'TTS check': { mascot: 'I1' }
+  'TTS check': { mascot: 'I1' },
+  // Renamed by the owner: the folder is still "antigravity" / "codex-2".
+  Mendako: { mascot: 'G1' },
+  Kani: { mascot: 'J1', color: '#f8cfa8' }
+}
+
+/** Folder names and ids → bot.json name, as avatarReader finds them. */
+export const fixtureAliases: Record<string, string> = {
+  kawa: 'kawa',
+  'tts-check': 'TTS check',
+  antigravity: 'Mendako',
+  'codex-2': 'Kani',
+  '0d6ab1a0-fake-kani': 'Kani',
+  'bot:0d6ab1a0-fake-kani': 'Kani'
 }
 
 export function fixtureAvatarReader(): AvatarReader {
   return () => ({
     avatars: { ...fixtureAvatars },
+    aliases: { ...fixtureAliases },
     source: { id: 'avatars', label: 'Bot のアバター（bot.json）', ok: true, count: Object.keys(fixtureAvatars).length }
   })
 }

@@ -156,6 +156,64 @@ export const DECIDED_MEETING = {
   decision: { chosen: ['a1'], rejected: [], outline: '1. 役割\n2. 例\n3. 確認', disagreements: [], ownerDecision: 'a1 で進める' }
 }
 
+/**
+ * The shape kawa writes today: `decision.chosen` as a sentence naming ids, `decision.title`,
+ * `decision.outline` as a list, round "2回目 反論", and bots the owner renamed (Mendako was
+ * "antigravity", Kani was "codex-2"; one entry still uses the old folder name).
+ */
+export const SHAPED_MEETING = {
+  id: '2026-12-05-video-topics',
+  title: '動画 Topic 会議（2026-12-05）',
+  status: 'waiting-owner',
+  startedAt: '2026-12-05T15:00:00+09:00',
+  chair: 'kawa',
+  participants: [
+    { bot: 'kawa', role: '議長' },
+    { bot: 'Mendako', role: '視聴者・構成・演出' },
+    { bot: 'Kani', role: '正確さ・一次情報' }
+  ],
+  agenda: [
+    {
+      id: 't1',
+      field: '心電図',
+      title: 'AI が心電図から弁膜症を見つける時代（到達点と限界）',
+      why: '報告が相次いだ。',
+      sources: ['https://www.example.org/news/2026/a-very-long-path/that-should-not-be-shown-in-full/']
+    },
+    { id: 't2', field: 'VA', title: '新しい人工血管は AVF の代わりになるか：中間解析', why: '関心が高い。', sources: ['PMID 10000002'] },
+    { id: 't4', field: 'AI', title: '医療 AI の論文の読み方：AUROC と外部検証', why: '数字が独り歩きしやすい。', sources: [] }
+  ],
+  entries: [
+    { at: '2026-12-05T15:00:00+09:00', round: '議題提示', speaker: 'kawa', text: '候補は t1・t2・t4 です。' },
+    {
+      at: '2026-12-05T15:02:00+09:00',
+      round: '1回目 意見',
+      speaker: 'Kani',
+      stance: '結論',
+      replyTo: 0,
+      text: '**t1【心電図】を推します**\n- 根拠は中。\n- 外部検証あり。\n- 4 行目は畳まれる。\n- 5 行目も畳まれる。'
+    },
+    { at: '2026-12-05T15:03:00+09:00', round: '1回目 意見', speaker: 'Kani', text: '追記：t2 は抄録だけです。' },
+    { at: '2026-12-05T15:04:00+09:00', round: '1回目 意見', speaker: 'antigravity', stance: '結論', replyTo: 0, text: '### 構成の視点\nt4 を推します。' },
+    { at: '2026-12-05T15:10:00+09:00', round: '2回目 反論', speaker: 'Mendako', stance: '反論', replyTo: 1, text: 't1→t4 の順なら納得です。' },
+    {
+      at: '2026-12-05T15:20:00+09:00',
+      round: 'まとめ',
+      speaker: 'kawa',
+      stance: '結論',
+      text: '**まとめ（kawa）**\n\n**t1 と t4 を 1 本にまとめる**ことで一致しました。'
+    }
+  ],
+  decision: {
+    chosen: 't1 と t4 を 1 本にまとめる（入口は t1、後半は t4）',
+    title: '心電図から AI は誰を拾えるか ── 精度の正しい読み方',
+    rejected: [{ id: 't2', reason: '中間解析の段階。次の VA 候補として保留' }],
+    outline: ['つかみ', '2026 年の AI-ECG', 'まとめ'],
+    disagreements: ['主軸を t1 と t4 のどちらに置くか'],
+    ownerDecision: null
+  }
+}
+
 /** File name → contents, as the meeting folder would hold them. */
 export function meetingFiles(): Record<string, string> {
   return {

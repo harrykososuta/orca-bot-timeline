@@ -36,6 +36,8 @@ export function botsRoots(env: Record<string, string | undefined> = process.env,
 
 export interface BotFile {
   name: string
+  /** The bot's id in bot.json; '' when it has none. */
+  id: string
   avatar: BotAvatar
 }
 
@@ -54,11 +56,17 @@ export function parseBotJson(text: string): BotFile | null {
   const m = typeof o.avatar === 'string' ? o.avatar.match(/^mascot:([A-Z][0-9]+)$/) : null
   if (m) avatar.mascot = m[1]
   if (typeof o.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(o.avatarColor)) avatar.color = o.avatarColor.toLowerCase()
-  return { name: o.name, avatar }
+  return { name: o.name, id: typeof o.id === 'string' ? o.id.trim() : '', avatar }
 }
 
 export interface AvatarRead {
   avatars: Record<string, BotAvatar>
+  /**
+   * Other names a bot goes by → its current bot.json name: its folder name and its id (and
+   * `bot:<id>`), lower-cased. A meeting that still says "antigravity" after the owner renamed the
+   * bot to "Mendako" finds the right mascot this way.
+   */
+  aliases?: Record<string, string>
   source: SourceStatus
 }
 
@@ -69,6 +77,7 @@ export function avatarReader(fs: AvatarFs = nodeFs, roots: () => string[] = () =
   const cache = new Map<string, { mtime: number; bot: BotFile | null }>()
   return () => {
     const avatars: Record<string, BotAvatar> = {}
+    const aliases: Record<string, string> = {}
     const errors: string[] = []
     const seen = new Set<string>()
     for (const root of roots()) {
@@ -93,7 +102,13 @@ export function avatarReader(fs: AvatarFs = nodeFs, roots: () => string[] = () =
           }
           cache.set(file, hit)
         }
-        if (hit.bot && !(hit.bot.name in avatars)) avatars[hit.bot.name] = hit.bot.avatar
+        if (hit.bot && !(hit.bot.name in avatars)) {
+          avatars[hit.bot.name] = hit.bot.avatar
+          for (const alias of [folder, hit.bot.id, hit.bot.id && `bot:${hit.bot.id}`]) {
+            const key = alias.trim().toLowerCase()
+            if (key && !(key in aliases)) aliases[key] = hit.bot.name
+          }
+        }
       }
     }
     for (const key of [...cache.keys()]) if (!seen.has(key)) cache.delete(key)
@@ -102,6 +117,6 @@ export function avatarReader(fs: AvatarFs = nodeFs, roots: () => string[] = () =
     const source: SourceStatus = errors.length
       ? { id: 'avatars', label, ok: false, count, error: errors.join(' / ') }
       : { id: 'avatars', label, ok: true, count }
-    return { avatars, source }
+    return { avatars, aliases, source }
   }
 }

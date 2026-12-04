@@ -1,5 +1,5 @@
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
-import { demoMeetings, meetingFiles } from './meeting-fixtures'
+import { demoMeetings, meetingFiles, SHAPED_MEETING } from './meeting-fixtures'
 import * as panelModule from './meetings-panel'
 
 let panel: TestPanel | undefined
@@ -43,40 +43,51 @@ test('the list: newest first, status badges, mascots, the broken file apart', as
   assert.deepEqual(p.refusals, [])
 })
 
-test('opening a meeting asks the worker for it and shows header, agenda, timeline by round', async () => {
+test('opening a meeting asks the worker for it and shows header, agenda, chat by round', async () => {
   const calls: (string | null | undefined)[] = []
   const p = await open({ calls })
   await p.press({ label: '「動画 Topic 会議（2026-12-03）」を開く' })
   assert.equal(calls.at(-1), FULL)
   // header and participants with roles
   for (const s of ['医学・一次情報', '構成・技術', '議長']) assert.ok(has(p, s), s)
-  // agenda cards with field tags and links
+  // compact agenda: field chip + title; sources as short labels inside 候補にした理由と出典
   assert.ok(has(p, 'AVF 成熟不全をエコーで早く見つける'))
   assert.ok(has(p, '"VA"') && has(p, '"心電図"'))
-  assert.ok(has(p, 'https://pubmed.ncbi.nlm.nih.gov/10000001/'))
+  assert.ok(has(p, '候補にした理由と出典'))
+  assert.ok(has(p, 'https://pubmed.ncbi.nlm.nih.gov/10000001/') && has(p, '"PMID 10000001"'))
   assert.ok(has(p, 'https://doi.org/10.9999/fake.ecg.2026'))
-  // rounds in order
+  assert.ok(has(p, '"example.org"'), 'a URL shows as its domain')
+  // round dividers in plain words, in order
   const t = tree(p)
-  const order = ['議題提示', '1回目 意見', '2回目 相互レビュー', 'まとめ'].map((r) => t.indexOf(`"${r}"`))
+  const order = ['議題提示', '1回目の意見', '2回目の反論', 'まとめ'].map((r) => t.indexOf(`"${r}"`))
   assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), order.join(','))
-  // stance chips and the reply link
-  for (const s of ['賛成', '反対', '質問', '補足', '結論']) assert.ok(has(p, `"${s}"`), s)
-  assert.ok(has(p, '↩ #2'), 'entry #5 answers #2')
-  assert.ok(has(p, 'Topic research への返答'))
+  // stance chips (結論 is the default and not shown) and the reply line
+  for (const s of ['賛成', '反対', '質問', '補足']) assert.ok(has(p, `"${s}"`), s)
+  assert.ok(has(p, '↳ Topic research の 1回目の意見への返事'))
+  // no bare agenda ids in what the owner reads
+  assert.ok(!/[^A-Za-z0-9/_.-]t[123][^A-Za-z0-9_]/.test(t.replace(/"(key|value|src|href)":"[^"]*"/g, '')), 'no bare t1/t2/t3')
   assert.deepEqual(p.errors, [])
 })
 
-test('waiting for the owner: the decision comes first and shows chosen, disagreements, rejected, outline', async () => {
+test('waiting for the owner: the summary is pinned first: decided, outline, why, question, then details', async () => {
   const p = await open({ selected: FULL })
   const t = tree(p)
-  const decision = t.indexOf('判断のために：オーナーの判断待ち')
-  assert.ok(decision >= 0)
-  assert.ok(decision < t.indexOf('"タイムライン"'), 'before the timeline')
-  assert.ok(decision < t.indexOf('議題（候補'), 'before the agenda')
-  for (const s of ['採用案', '意見が分かれた点', '論点 1', '見送り', '理由：国内で使える製品がなく', '構成案', 'エコーで見る 3 点']) assert.ok(has(p, s), s)
+  const at = (s: string) => t.indexOf(s)
+  const decided = at('決まったこと')
+  assert.ok(decided >= 0)
+  assert.ok(at('「AVF 成熟不全をエコーで早く見つける」で作る') > decided)
+  assert.ok(at('オーナーへの質問：これで作る／別の候補にする／見送る') > decided)
+  const details = at('結論の詳細（構成案・理由・意見が分かれた点）')
+  assert.ok(details > at('オーナーへの質問'))
+  assert.ok(at('構成案') > details && at('エコーで見る 3 点') > at('構成案'))
+  assert.ok(at('なぜこの案か（kawa のまとめ）') > at('構成案'))
+  assert.ok(at('"意見が分かれた点"') > at('なぜこの案か'))
+  // the conversation comes right after the pinned summary; the agenda is folded below it
+  assert.ok(at('会議の会話') > details && at('候補だった議題') > at('会議の会話'))
+  for (const s of ['理由：国内で使える製品がなく', '「AI案」を次回に回すか']) assert.ok(has(p, s), s)
 })
 
-test('filter the timeline by agenda topic', async () => {
+test('filter the chat by agenda topic', async () => {
   const p = await open({ selected: FULL })
   assert.ok(has(p, '画面録画だけで作れる'))
   await p.select({ label: '議題で絞り込み' }, 't1')
@@ -91,18 +102,67 @@ test('a running meeting: no decision yet, skipped entries noted; back to the lis
   const p = await open({ selected: '2026-12-04-video-topics.json' })
   assert.ok(has(p, '会議は進行中です'))
   assert.ok(has(p, '読めない発言 1 件'))
-  assert.ok(!has(p, '採用案'))
+  assert.ok(!has(p, '決まったこと'))
   await p.press({ text: '← 会議の一覧' })
   assert.ok(has(p, '動画 Topic 会議（2026-11-27）'))
   assert.deepEqual(p.persisted.plugin.selectedMeeting, '')
 })
 
-test('a decided meeting shows the owner decision at the end', async () => {
+test('a decided meeting shows the owner decision in the summary', async () => {
   const p = await open({ selected: '2026-11-27-video-topics.json' })
   const t = tree(p)
-  assert.ok(t.indexOf('オーナーの判断"') > t.indexOf('"タイムライン"'))
-  assert.ok(has(p, 'a1 で進める'))
+  assert.ok(t.indexOf('オーナーの判断"') < t.indexOf('会議の会話'))
+  assert.ok(has(p, '「プロンプトの基本」で進める'))
+  assert.ok(!has(p, 'オーナーへの質問'))
+  assert.ok(has(p, '"オーナーの判断"'), 'the round in plain words')
   assert.ok(has(p, '"assets/actors/owner.png"'), 'owner badge for the owner entry')
+})
+
+const SHAPED = '2026-12-05-video-topics.json'
+const shapedFiles = () => ({ ...meetingFiles(), [SHAPED]: JSON.stringify(SHAPED_MEETING) })
+
+test('the shape kawa writes now: title headline, chosen sentence and outline list, ids resolved', async () => {
+  const p = await open({ selected: SHAPED, files: shapedFiles() })
+  const t = tree(p)
+  assert.ok(has(p, '心電図から AI は誰を拾えるか ── 精度の正しい読み方'))
+  assert.ok(has(p, '「AI が心電図から弁膜症を見つける時代」と「医療 AI の論文の読み方」を 1 本にまとめる'))
+  assert.ok(has(p, '構成案（3 枚）') && has(p, '1. つかみ') && has(p, '3. まとめ'))
+  assert.ok(t.indexOf('"採用"') >= 0 && t.indexOf('"見送り"') >= 0, 'agenda rows marked')
+  assert.ok(has(p, '"children":["example.org"]'), 'a long URL shows as its domain')
+  assert.ok(!has(p, '"children":["https://www.example.org/'), 'never as the raw URL')
+  // "2回目 反論" is the second round, not an unknown one after まとめ
+  assert.ok(t.indexOf('"2回目の反論"') < t.lastIndexOf('"まとめ"'))
+  assert.ok(!/[「\s：]t[124][^A-Za-z0-9_]/.test(t.replace(/"(key|value|src|href)":"[^"]*"/g, '')), 'no bare ids')
+  assert.deepEqual(p.errors, [])
+})
+
+test('renamed bots keep their mascots: by bot.json name, by folder name; unknown gets a letter', async () => {
+  const p = await open({ selected: SHAPED, files: shapedFiles() })
+  assert.ok(has(p, '"assets/mascots/G1-b3dbf4.png"'), 'Mendako')
+  assert.ok(has(p, '"assets/mascots/J1-f8cfa8.png"'), 'Kani')
+  // the entry written as "antigravity" (the folder) also gets Mendako's mascot
+  const t = tree(p)
+  const i = t.indexOf('"antigravity"')
+  assert.ok(i >= 0)
+  assert.ok(t.lastIndexOf('assets/mascots/G1-b3dbf4.png', i) > t.lastIndexOf('"Kani"', i), 'mascot next to antigravity')
+})
+
+test('Slack-style chat: one header per run of the same speaker; long messages fold with 続きを読む', async () => {
+  const p = await open({ selected: SHAPED, files: shapedFiles() })
+  const t = tree(p)
+  // Kani's two messages two minutes apart share one header (one bold name)
+  const kaniHeaders = t.split('"props":{"weight":"semibold"},"children":["Kani"]').length - 1
+  assert.equal(kaniHeaders, 1, t.match(/.{80}"Kani".{40}/g)?.join('\n'))
+  // the whole conversation shows by default
+  assert.ok(has(p, '4 行目は畳まれる'), 'full text by default')
+  await p.toggle({ label: '長い発言は先頭だけ表示' })
+  assert.ok(!has(p, '4 行目は畳まれる'), 'folded on request')
+  await p.press({ text: '続きを読む' })
+  assert.ok(has(p, '4 行目は畳まれる'))
+  await p.press({ text: '折りたたむ' })
+  assert.ok(!has(p, '4 行目は畳まれる'))
+  // a reply quotes the start of the message it answers
+  assert.ok(has(p, '↳ Kani の 1回目の意見への返事'))
 })
 
 test('a selected file that turned broken says so and shows the list', async () => {

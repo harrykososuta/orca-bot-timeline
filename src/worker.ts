@@ -184,10 +184,12 @@ export function answerFrom(store: TimelineStore, days: number, avatars?: AvatarR
   const built = buildTimeline(store.raw())
   const sources = store.sources()
   let pictures: TimelineData['avatars'] = {}
+  let aliases: TimelineData['avatarAliases'] = {}
   if (avatars) {
     try {
       const read = avatars()
       pictures = read.avatars
+      aliases = read.aliases ?? {}
       sources.push(read.source)
     } catch (err) {
       sources.push({ id: 'avatars', label: 'Bot のアバター（bot.json）', ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -203,6 +205,7 @@ export function answerFrom(store: TimelineStore, days: number, avatars?: AvatarR
       sources,
       fetchedAt: store.fetchedAt(),
       avatars: pictures,
+      avatarAliases: aliases,
       refreshing: store.refreshing,
       pending: store.pendingLabels(),
       days,
