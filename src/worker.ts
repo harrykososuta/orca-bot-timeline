@@ -219,6 +219,7 @@ export async function loadTimeline(cli: CliRunner, avatars?: AvatarReader, days 
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  const activatedAt = Date.now()
   let shared: { path: string; runner: CliRunner } | null = null
   const readAvatars = avatarReader()
   const readMeetings = meetingsReader()
@@ -292,6 +293,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return data
   }
 
+  let answered = false
   orca.panels.handle('timeline.load', async (input) => {
     const days = normDays(input?.days)
     if (!input?.peek && (input?.force || store.isStale(days))) {
@@ -302,7 +304,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       })
     }
     if (input?.wait) await store.idle()
-    return answer(days)
+    const t = Date.now()
+    const out = answer(days)
+    if (!answered) {
+      answered = true
+      orca.log(`timeline first answer ${Date.now() - t}ms, ${Date.now() - activatedAt}ms after the worker started (${out.threads.length} threads${out.fetchedAt ? '' : ', nothing saved yet'})`)
+    }
+    return out
   })
 
   orca.panels.handle('meetings.load', async (input) => {

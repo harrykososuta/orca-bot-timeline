@@ -176,7 +176,9 @@ export class TimelineStore {
   constructor(private readonly options: StoreOptions) {
     this.snapshot = options.snapshot ?? emptySnapshot()
     this.now = options.now ?? Date.now
-    this.concurrency = options.concurrency ?? 10
+    // Each orca process also keeps Orca itself busy; 6 at once is nearly as fast as more and
+    // leaves Orca (and the panels' own requests) room to answer.
+    this.concurrency = options.concurrency ?? 6
   }
 
   get refreshing(): boolean {
