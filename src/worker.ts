@@ -268,6 +268,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const store: TimelineStore = new TimelineStore({
     cli: runner,
     snapshot,
+    botHint: () => Object.keys((avatarOverride ?? readAvatars)().avatars),
     onChange: () => {
       notify()
       // Save once a refresh has finished, so the next open starts from it.

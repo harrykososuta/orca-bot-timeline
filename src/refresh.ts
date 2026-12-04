@@ -133,13 +133,21 @@ export interface StoreOptions {
   automationRunLimit?: number
   /** Called after every source that lands, and when a refresh starts and ends. */
   onChange?: () => void
+  /** Bot names known without the CLI (their bot.json), so a first read need not wait for
+   *  `bot list` before reading their chats and Items. */
+  botHint?: () => string[]
 }
 
 interface Job {
   key: string
   label: string
   run: () => Promise<void>
+  /** Lower runs first. */
+  rank: number
 }
+
+/** Which reads go first when more are waiting than may run: mail, then what threads it. */
+const RANK: Record<string, number> = { inbox: 0, runs: 1, automationRuns: 2, bots: 3, automations: 3, tasks: 4, items: 5, chats: 6 }
 
 const LABEL: Record<string, string> = {
   inbox: 'Bot 間のメッセージ',
@@ -168,7 +176,7 @@ export class TimelineStore {
   constructor(private readonly options: StoreOptions) {
     this.snapshot = options.snapshot ?? emptySnapshot()
     this.now = options.now ?? Date.now
-    this.concurrency = options.concurrency ?? 8
+    this.concurrency = options.concurrency ?? 10
   }
 
   get refreshing(): boolean {
@@ -267,7 +275,9 @@ export class TimelineStore {
     const add = (key: string, label: string, run: () => Promise<void>) => {
       if (this.pending.has(key)) return
       this.pending.set(key, label)
-      queue.push({ key, label, run })
+      const rank = RANK[key.split(':')[0]] ?? 9
+      const at = queue.findIndex((j) => j.rank > rank)
+      queue.splice(at < 0 ? queue.length : at, 0, { key, label, run, rank })
     }
     const slotJob = <T>(
       key: string,
@@ -334,7 +344,14 @@ export class TimelineStore {
       }
     }
     // Bots we already know start right away; a changed bot list adds the rest when it lands.
-    const known = botNames(s.bots?.value)
+    let known = botNames(s.bots?.value)
+    if (!s.bots?.at && this.options.botHint) {
+      try {
+        known = [...new Set([...known, ...this.options.botHint()])]
+      } catch {
+        // no hint: wait for the bot list
+      }
+    }
     perBot(known)
     pump()
 

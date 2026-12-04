@@ -175,3 +175,25 @@ test('every command is still read-only', async () => {
     assert.ok(['list', 'chats', 'item', 'inbox', 'run-list', 'task-list', 'runs'].includes(w[1]), c.join(' '))
   }
 })
+
+test('a first read starts chats and Items for bots named in their bot.json, before the bot list lands', async () => {
+  const calls: string[][] = []
+  const base = fixtureCli(calls)
+  let releaseBots: () => void = () => {}
+  const botsGate = new Promise<void>((r) => (releaseBots = r))
+  const store = new TimelineStore({
+    cli: () => async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') await botsGate
+      return base(args)
+    },
+    botHint: () => ['kawa', 'gone'],
+    now: () => NOW
+  })
+  const done = store.refresh({ days: 0 })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.ok(calls.some((c) => c[1] === 'item' && c.includes('kawa')), 'kawa read before bot list answered')
+  releaseBots()
+  await done
+  assert.ok(!('gone' in store.snapshot.items), 'a bot not in the list is dropped')
+  assert.ok('TTS check' in store.snapshot.items)
+})
