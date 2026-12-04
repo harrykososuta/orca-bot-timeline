@@ -90,6 +90,12 @@ export interface SourceStatus {
   ok: boolean
   count?: number
   error?: string
+  /** How long the last read took (ms). */
+  ms?: number
+  /** When it was last read successfully (ms). */
+  at?: number
+  /** Being read right now. */
+  loading?: boolean
 }
 
 /** A bot's picture as Orca's bot.json sets it: `"avatar": "mascot:<ID>"`, `"avatarColor"`. */
@@ -108,6 +114,14 @@ export interface TimelineData {
   fetchedAt: number
   /** Bot name → its avatar (from bot.json). Bots missing here get the initial badge. */
   avatars?: Record<string, BotAvatar>
+  /** The worker is re-reading in the background; this answer is the last one it had. */
+  refreshing?: boolean
+  /** What is still being read, in Japanese. */
+  pending?: string[]
+  /** The period shown: the last `days` days, 0 = all. */
+  days?: number
+  /** Threads older than the period, left out of this answer. */
+  olderCount?: number
 }
 
 // ---------- raw shapes (only the fields we read; everything optional) ----------

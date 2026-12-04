@@ -1,5 +1,6 @@
 // `orca plugin check` / `orca plugin shot --scenario` render the panel once per scenario (the
-// `timeline` one shows kawa and TTS check with their Orca mascots). The
+// `timeline` one shows kawa and TTS check with their Orca mascots; `updating` the saved timeline
+// with 更新中…; `firstOpen` the skeleton before anything was ever read). The
 // worker's request is stubbed with made-up data so a check never runs the real CLI.
 import { defineCheck, hostError } from 'orca/testing'
 import { demoTimeline } from './demo'
@@ -21,6 +22,18 @@ export default defineCheck({
   noMascots: {
     requests: {
       'timeline.load': async () => ({ ...(await demoTimeline()), avatars: { kawa: { mascot: 'Z9', color: '#f8cfa8' } } })
+    }
+  },
+  // The last timeline shown at once while the worker re-reads in the background.
+  updating: {
+    requests: {
+      'timeline.load': async () => ({ ...(await demoTimeline()), refreshing: true, pending: ['Items', 'Run のタスク'], days: 7, olderCount: 12 })
+    }
+  },
+  // The very first open, nothing saved yet: a skeleton and what is being read.
+  firstOpen: {
+    requests: {
+      'timeline.load': () => ({ threads: [], bots: [], needsYou: [], sources: [], fetchedAt: 0, refreshing: true, pending: ['Bot 間のメッセージ', 'Run 一覧'] })
     }
   },
   empty: {

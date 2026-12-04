@@ -13,7 +13,7 @@ import {
   type RawInput,
   type Thread
 } from './model'
-import { collect } from './sources'
+import { collect } from './refresh'
 
 async function built() {
   const { raw } = await collect(fixtureCli())

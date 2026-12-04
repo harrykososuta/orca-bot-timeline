@@ -1,18 +1,23 @@
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import { demoTimeline } from './demo'
 import { actorIcon } from './icons'
+import type { TimelineData } from './model'
 import * as panelModule from './panel'
 
 let panel: TestPanel | undefined
+let demoData: Awaited<ReturnType<typeof demoTimeline>> | undefined
+demoTimeline().then((d) => (demoData = d))
 afterEach(() => panel?.unmount())
 
-async function open(loads: { force?: boolean }[] = []) {
+type Load = { force?: boolean; peek?: boolean; days?: number }
+
+async function open(loads: Load[] = [], answer?: (input: Load) => TimelineData) {
   const data = await demoTimeline()
   const host = mockHost({
     requests: {
-      'timeline.load': (input: { force?: boolean }) => {
+      'timeline.load': (input: Load) => {
         loads.push(input ?? {})
-        return data
+        return answer ? answer(input ?? {}) : data
       }
     }
   })
@@ -93,7 +98,7 @@ test('each exchange is a card with a kind icon and a badge per sender and recipi
 })
 
 test('refresh forces a re-read', async () => {
-  const loads: { force?: boolean }[] = []
+  const loads: Load[] = []
   const p = await open(loads)
   await p.press({ label: '更新' })
   assert.equal(loads.at(-1)?.force, true)
@@ -110,4 +115,38 @@ test('a failed load shows the error in Japanese', async () => {
   panel = await mount(panelModule, { host })
   assert.ok(has(panel, '読み込めませんでした'))
   assert.ok(has(panel, 'orca が見つかりません'))
+})
+
+test('shows the last timeline at once with 更新中…, and swaps in the new one when the worker posts', async () => {
+  const demo = await demoTimeline()
+  let current: TimelineData = { ...demo, threads: demo.threads.slice(0, 1), refreshing: true, pending: ['Items'] }
+  const loads: Load[] = []
+  const p = await open(loads, () => current)
+  assert.ok(has(p, '更新中…'))
+  assert.equal(loads[0].days, 7, 'the last 7 days by default')
+  assert.equal(loads[0].peek, false)
+  current = { ...demo, refreshing: false }
+  await p.post('timeline.changed', { refreshing: false, pending: [] })
+  assert.equal(loads.at(-1)?.peek, true, 'a post only collects; it never starts another read')
+  assert.ok(!has(p, '更新中…'))
+  assert.ok(p.find({ text: 'TTS 未作成チェック' }))
+  assert.deepEqual(p.errors, [])
+})
+
+test('the very first open, with nothing saved yet, shows a skeleton and what is loading', async () => {
+  const p = await open([], () => ({ threads: [], bots: [], needsYou: [], sources: [], fetchedAt: 0, refreshing: true, pending: ['Bot 間のメッセージ'] }))
+  assert.ok(has(p, '読み込み中：Bot 間のメッセージ'))
+  assert.ok(!has(p, 'まだやり取りがありません'))
+})
+
+test('もっと見る asks for 30 days, then everything', async () => {
+  const loads: Load[] = []
+  const p = await open(loads, (input) => ({ ...demoData!, days: input.days ?? 7, olderCount: input.days ? 3 : 0 }))
+  assert.ok(has(p, 'もっと見る（30 日分・前のやり取り 3 件）'))
+  await p.press({ text: /もっと見る/ })
+  assert.equal(loads.at(-1)?.days, 30)
+  assert.ok(has(p, 'もっと見る（すべて・前のやり取り 3 件）'))
+  await p.press({ text: /もっと見る/ })
+  assert.equal(loads.at(-1)?.days, 0)
+  assert.ok(!has(p, 'もっと見る'))
 })

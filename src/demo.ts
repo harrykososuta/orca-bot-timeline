@@ -1,7 +1,7 @@
 // The fixture as the worker would answer it, for panel tests and `orca plugin check` scenarios.
 import { fixtureAvatars, fixtureCli } from './fixtures'
 import { buildTimeline, plain, type TimelineData } from './model'
-import { collect } from './sources'
+import { collect } from './refresh'
 
 export async function demoTimeline(now = Date.now()): Promise<TimelineData> {
   const { raw, sources } = await collect(fixtureCli())

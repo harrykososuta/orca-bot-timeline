@@ -1,5 +1,7 @@
 // Bot タイムライン: what the bots ask each other and how they answer, newest first, by day.
-// Read only: the panel only asks its own worker for data (`timeline.load`).
+// Read only: the panel only asks its own worker for data (`timeline.load`). The worker answers
+// at once with what it last read and re-reads in the background; each `timeline.changed` it
+// posts makes the panel ask again (`peek`), so sources appear as they land.
 import {
   atom,
   Badge,
@@ -7,6 +9,7 @@ import {
   Button,
   Callout,
   Collapsible,
+  derived,
   EmptyState,
   Heading,
   IconButton,
@@ -23,6 +26,7 @@ import {
   set,
   settings,
   Skeleton,
+  Spinner,
   Stack,
   Switch,
   Text,
@@ -49,11 +53,16 @@ type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
 const PAGE = 40
 const DEFAULT_REFRESH_SECONDS = 60
+/** Periods the もっと見る button steps through (0 = all). */
+const PERIODS = [7, 30, 0]
+/** While the worker re-reads, ask again this often even if a post is missed. */
+const POLL_MS = 2_000
 
 const data = atom<TimelineData | null>(null)
 const loading = atom(false)
 const loadError = atom<string | null>(null)
 const shown = atom(PAGE)
+const days = atom(PERIODS[0])
 const query = atom('query', '')
 const botFilter = atom('botFilter', ALL, { persist: 'plugin' })
 const kindFilter = atom('kindFilter', ALL, { persist: 'plugin' })
@@ -61,12 +70,21 @@ const attentionOnly = atom('attentionOnly', false, { persist: 'plugin' })
 const hideSkipped = atom('hideSkipped', true, { persist: 'plugin' })
 
 let generation = 0
+let inFlight = false
+let askAgain = false
 
-export async function refresh(force = false): Promise<void> {
+/** Asks the worker for its answer. `force` re-reads now; `peek` only collects what landed. */
+export async function refresh(force = false, peek = false): Promise<void> {
+  if (peek && inFlight) {
+    // One request at a time for peeks; the last post wins.
+    askAgain = true
+    return
+  }
   const mine = ++generation
+  inFlight = true
   set(loading, true)
   try {
-    const answer = await plugin.request('timeline.load', { force }, { timeoutMs: 110_000 })
+    const answer = await plugin.request('timeline.load', { force, peek, days: read(days) }, { timeoutMs: 30_000 })
     if (mine !== generation) return
     set(data, answer)
     set(loadError, null)
@@ -75,19 +93,45 @@ export async function refresh(force = false): Promise<void> {
     const e = err as { code?: string; message?: string }
     set(loadError, `${e.code ? `[${e.code}] ` : ''}${e.message ?? String(err)}`)
   } finally {
-    if (mine === generation) set(loading, false)
+    if (mine === generation) {
+      inFlight = false
+      set(loading, false)
+      if (askAgain) {
+        askAgain = false
+        void refresh(false, true)
+      }
+    }
   }
+}
+
+/** Shows a longer period: 7 days → 30 days → everything. */
+export function showMore(): void {
+  const i = PERIODS.indexOf(read(days))
+  set(days, PERIODS[Math.min(i + 1, PERIODS.length - 1)])
+  void refresh(false)
 }
 
 export function setup(ctx: PanelContext): void {
   void refresh(false)
+  try {
+    ctx.subscriptions.push(plugin.on('timeline.changed', () => void refresh(false, true)))
+  } catch {
+    // no worker events here: the poll below still picks the answer up
+  }
+  // A missed post must not leave 更新中… forever.
+  if (typeof setInterval === 'function') {
+    const poll = setInterval(() => {
+      if (read(data)?.refreshing && !inFlight) void refresh(false, true)
+    }, POLL_MS)
+    ctx.subscriptions.push({ dispose: () => clearInterval(poll) })
+  }
   let timer: ReturnType<typeof setInterval> | undefined
   const start = (seconds: number) => {
     if (timer) clearInterval(timer)
     timer = undefined
     if (seconds > 0 && typeof setInterval === 'function') {
       timer = setInterval(() => {
-        if (read(ctx.visible) && !read(loading)) void refresh(false)
+        if (read(ctx.visible) && !read(loading) && !read(data)?.refreshing) void refresh(false)
       }, seconds * 1000)
     }
   }
@@ -319,8 +363,8 @@ function Sources({ d }: { d: TimelineData }) {
             <ListItem
               key={s.id}
               icon={s.ok ? 'check' : 'warning'}
-              title={`${s.label}${typeof s.count === 'number' ? `：${s.count} 件` : ''}`}
-              description={s.ok ? undefined : `読めませんでした：${s.error ?? ''}`}
+              title={`${s.label}${typeof s.count === 'number' ? `：${s.count} 件` : ''}${s.loading ? '（読み込み中）' : ''}`}
+              description={s.ok ? (typeof s.ms === 'number' ? `${(s.ms / 1000).toFixed(1)} 秒` : undefined) : `読めませんでした${s.count !== undefined ? '（前回の内容を表示中）' : ''}：${s.error ?? ''}`}
             />
           ))}
         </List>
@@ -333,16 +377,43 @@ function Sources({ d }: { d: TimelineData }) {
   )
 }
 
+// Filtering every thread is the panel's only heavy work: done again only when the answer or a
+// filter changes, not on every render.
+const filteredThreads = derived(() => {
+  const d = read(data)
+  if (!d) return [] as Thread[]
+  return filterThreads(d.threads, {
+    bot: read(botFilter),
+    kind: read(kindFilter),
+    query: read(query),
+    attentionOnly: read(attentionOnly),
+    hideSkipped: read(hideSkipped)
+  })
+})
+
+function periodLabel(n: number): string {
+  return n ? `${n} 日分` : 'すべて'
+}
+
 export default function Panel() {
   const d = read(data)
-  const busy = read(loading)
   const err = read(loadError)
+  const updating = !!d?.refreshing
+  const busy = read(loading) || updating
 
   const header = (
     <Row justify="between" align="center">
       <Heading level={2}>Bot タイムライン</Heading>
       <Row gap="xs" align="center">
-        {d ? (
+        {updating ? (
+          <Row gap="xs" align="center">
+            <Spinner label="更新中" labelHidden />
+            <Text size="xs" muted>
+              更新中…
+            </Text>
+          </Row>
+        ) : null}
+        {d && d.fetchedAt ? (
           <Text size="xs" muted>
             更新 <RelativeTime at={d.fetchedAt} />
           </Text>
@@ -352,7 +423,7 @@ export default function Panel() {
     </Row>
   )
 
-  if (!d) {
+  if (!d || (!d.fetchedAt && d.refreshing && !d.threads.length)) {
     return (
       <Stack gap="md">
         {header}
@@ -361,19 +432,22 @@ export default function Panel() {
             <Text size="sm">{err}</Text>
           </Callout>
         ) : (
-          <Skeleton lines={6} label="読み込み中" />
+          <Stack gap="xs">
+            <Skeleton lines={6} label="読み込み中" />
+            {d?.pending?.length ? (
+              <Text size="xs" muted>
+                {`読み込み中：${d.pending.join('、')}`}
+              </Text>
+            ) : null}
+          </Stack>
         )}
       </Stack>
     )
   }
 
-  const filtered = filterThreads(d.threads, {
-    bot: read(botFilter),
-    kind: read(kindFilter),
-    query: read(query),
-    attentionOnly: read(attentionOnly),
-    hideSkipped: read(hideSkipped)
-  })
+  const filtered = read(filteredThreads)
+  const period = d.days ?? read(days)
+  const older = d.olderCount ?? 0
   const limit = read(shown)
   const visible = filtered.slice(0, limit)
   const groups = groupByDay(visible, Date.now())
@@ -391,8 +465,14 @@ export default function Panel() {
       {groups.length === 0 ? (
         <EmptyState
           icon="search"
-          title={d.threads.length ? '条件に合うやり取りはありません' : 'まだやり取りがありません'}
-          description={d.threads.length ? 'フィルターや検索語を変えてください。' : 'Bot どうしのメッセージや自動化の実行があると、ここに並びます。'}
+          title={d.threads.length ? '条件に合うやり取りはありません' : period ? `この ${period} 日のやり取りはありません` : 'まだやり取りがありません'}
+          description={
+            d.threads.length
+              ? 'フィルターや検索語を変えてください。'
+              : period
+                ? '下の「もっと見る」で前のやり取りを読みます。'
+                : 'Bot どうしのメッセージや自動化の実行があると、ここに並びます。'
+          }
         />
       ) : (
         groups.map((g) => (
@@ -409,8 +489,13 @@ export default function Panel() {
           さらに表示（残り {filtered.length - limit} 件）
         </Button>
       ) : null}
+      {period ? (
+        <Button variant="outline" disabled={busy} onPress={() => showMore()}>
+          {`もっと見る（${periodLabel(PERIODS[Math.min(PERIODS.indexOf(period) + 1, PERIODS.length - 1)] ?? 0)}${older ? `・前のやり取り ${older} 件` : ''}）`}
+        </Button>
+      ) : null}
       <Text size="xs" muted>
-        {filtered.length} 件のやり取り（全 {d.threads.length} 件、要確認 {d.threads.filter(needsAttention).length} 件）
+        {`${filtered.length} 件のやり取り（${period ? `最近 ${period} 日の` : ''}全 ${d.threads.length} 件、要確認 ${d.threads.filter(needsAttention).length} 件）`}
       </Text>
       <Sources d={d} />
     </Stack>

@@ -1,18 +1,25 @@
 // The plugin's worker: answers the panel's `timeline.load` by reading Orca through the `orca`
 // CLI (read-only, see src/sources.ts) and turning it into threads (src/model.ts).
+// It answers at once from what it last read (kept in memory and in a file in the plugin's data
+// folder, so even a fresh worker has it) and re-reads in the background (src/refresh.ts),
+// posting `timeline.changed` as each source lands so the panel can ask again.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { avatarReader, type AvatarReader } from './avatars'
 import { meetingsFolder, meetingsReader } from './meeting-files'
 import { loadMeetings, type MeetingsReader } from './meetings'
 import { buildTimeline, plain, type TimelineData } from './model'
-import { cachingRunner, collect, type CliRunner } from './sources'
+import { cutoffFor, parseSnapshot, TimelineStore, type Snapshot } from './refresh'
+import type { CliRunner } from './sources'
 import './protocol'
 
-const CACHE_MS = 15_000
 const MAX_ANSWER_BYTES = 900_000
+/** The panel shows this many days unless it asks for more (0 = all). */
+export const DEFAULT_DAYS = 7
+const SNAPSHOT_FILE = 'timeline-cache.json'
 
 /** Where the `orca` executable is: the setting, next to this Orca, or on PATH. */
 export function resolveOrcaPath(setting: unknown): string {
@@ -109,9 +116,73 @@ export function setMeetingsReaderForTests(reader: MeetingsReader | null, folder 
   meetingsOverride = reader ? { reader, folder } : null
 }
 
-export async function loadTimeline(cli: CliRunner, avatars?: AvatarReader): Promise<TimelineData> {
-  const { raw, sources } = await collect(cli)
-  const built = buildTimeline(raw)
+/** Where the last snapshot is kept. */
+export interface SnapshotIo {
+  load(): string | null
+  save(text: string): void
+}
+
+let snapshotOverride: SnapshotIo | null = null
+/** Tests keep the snapshot in memory (also the default whenever the CLI is replaced). */
+export function setSnapshotIoForTests(io: SnapshotIo | null): void {
+  snapshotOverride = io
+}
+
+/** Orca's per-plugin data folder (`plugins-data/<plugin key>` in Orca's user data), or a folder
+ * of our own under ~/.orca when Orca's cannot be found. */
+export function snapshotFolder(env: Record<string, string | undefined> = process.env, platform = process.platform, home = homedir()): string {
+  const userData =
+    platform === 'win32'
+      ? join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'orca')
+      : platform === 'darwin'
+        ? join(home, 'Library', 'Application Support', 'orca')
+        : join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'orca')
+  const root = join(userData, 'plugins-data')
+  try {
+    if (existsSync(root)) {
+      const mine = readdirSync(root).filter((n) => n === 'bot-timeline' || n.endsWith('.bot-timeline'))
+      const pick = mine.includes('local.bot-timeline') ? 'local.bot-timeline' : mine[0]
+      if (pick) return join(root, pick)
+    }
+  } catch {
+    // fall back below
+  }
+  return join(home, '.orca', 'plugin-cache', 'bot-timeline')
+}
+
+export function fileSnapshotIo(folder = snapshotFolder()): SnapshotIo {
+  const file = join(folder, SNAPSHOT_FILE)
+  return {
+    load: () => {
+      try {
+        return existsSync(file) ? readFileSync(file, 'utf8') : null
+      } catch {
+        return null
+      }
+    },
+    save: (text) => {
+      // Written beside, then renamed: a half-written file is never read back.
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(file + '.tmp', text, 'utf8')
+      renameSync(file + '.tmp', file)
+    }
+  }
+}
+
+function memorySnapshotIo(): SnapshotIo {
+  let text: string | null = null
+  return { load: () => text, save: (t) => (text = t) }
+}
+
+/** 7 unless the panel asks for another whole number of days; 0 = all. */
+export function normDays(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : DEFAULT_DAYS
+}
+
+/** The panel's answer from what the store holds now: threads of the period, newest first. */
+export function answerFrom(store: TimelineStore, days: number, avatars?: AvatarReader, now = Date.now()): TimelineData {
+  const built = buildTimeline(store.raw())
+  const sources = store.sources()
   let pictures: TimelineData['avatars'] = {}
   if (avatars) {
     try {
@@ -122,15 +193,36 @@ export async function loadTimeline(cli: CliRunner, avatars?: AvatarReader): Prom
       sources.push({ id: 'avatars', label: 'Bot のアバター（bot.json）', ok: false, error: err instanceof Error ? err.message : String(err) })
     }
   }
-  return plain(fitAnswer({ ...built, sources, fetchedAt: Date.now(), avatars: pictures }))
+  const cutoff = cutoffFor(days, now)
+  // An Item waiting for the owner stays in view however old its thread is.
+  const threads = cutoff ? built.threads.filter((t) => t.lastAt >= cutoff || t.item?.status === 'needs_you') : built.threads
+  return plain(
+    fitAnswer({
+      ...built,
+      threads,
+      sources,
+      fetchedAt: store.fetchedAt(),
+      avatars: pictures,
+      refreshing: store.refreshing,
+      pending: store.pendingLabels(),
+      days,
+      olderCount: built.threads.length - threads.length
+    })
+  )
+}
+
+/** Reads everything once and answers it (tests). */
+export async function loadTimeline(cli: CliRunner, avatars?: AvatarReader, days = 0): Promise<TimelineData> {
+  const store = new TimelineStore({ cli: () => cli })
+  await store.refresh({ force: true, days })
+  return answerFrom(store, days, avatars)
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
-  let cached: { at: number; data: TimelineData } | null = null
-  let inflight: Promise<TimelineData> | null = null
   let shared: { path: string; runner: CliRunner } | null = null
   const readAvatars = avatarReader()
   const readMeetings = meetingsReader()
+  const io = snapshotOverride ?? (runnerOverride ? memorySnapshotIo() : fileSnapshotIo())
 
   const runner = async (): Promise<CliRunner> => {
     if (runnerOverride) return runnerOverride
@@ -141,25 +233,75 @@ export default function activate(orca: OrcaWorkerApi): void {
       setting = undefined
     }
     const path = resolveOrcaPath(setting)
-    if (!shared || shared.path !== path) shared = { path, runner: cachingRunner(processRunner(path)) }
+    if (!shared || shared.path !== path) shared = { path, runner: processRunner(path) }
     return shared.runner
   }
 
-  orca.panels.handle('timeline.load', async (input) => {
-    const force = !!input?.force
-    if (!force && cached && Date.now() - cached.at < CACHE_MS) return cached.data
-    if (!inflight) {
-      inflight = (async () => {
-        try {
-          const data = await loadTimeline(await runner(), avatarOverride ?? readAvatars)
-          cached = { at: Date.now(), data }
-          return data
-        } finally {
-          inflight = null
-        }
-      })()
+  let snapshot: Snapshot
+  try {
+    snapshot = parseSnapshot(io.load())
+  } catch {
+    snapshot = parseSnapshot(null)
+  }
+
+  // Tell open panels something landed: at once, then at most one more post per 150 ms.
+  let postTimer: ReturnType<typeof setTimeout> | null = null
+  let lastPost = 0
+  const post = () => {
+    lastPost = Date.now()
+    try {
+      orca.panels.post('timeline.changed', { refreshing: store.refreshing, pending: store.pendingLabels() })
+    } catch {
+      // no panel open
     }
-    return inflight
+  }
+  const notify = () => {
+    if (postTimer) return
+    const wait = 150 - (Date.now() - lastPost)
+    if (wait <= 0) return post()
+    postTimer = setTimeout(() => {
+      postTimer = null
+      post()
+    }, wait)
+  }
+  let wasRefreshing = false
+  const store: TimelineStore = new TimelineStore({
+    cli: runner,
+    snapshot,
+    onChange: () => {
+      notify()
+      // Save once a refresh has finished, so the next open starts from it.
+      if (wasRefreshing && !store.refreshing) {
+        try {
+          io.save(JSON.stringify(store.snapshot))
+        } catch (err) {
+          orca.log(`スナップショットを保存できませんでした: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      wasRefreshing = store.refreshing
+    }
+  })
+
+  // One answer per state of the store and period, reused until either changes.
+  let built: { version: number; days: number; at: number; data: TimelineData } | null = null
+  const answer = (days: number): TimelineData => {
+    if (built && built.version === store.version && built.days === days && Date.now() - built.at < 5_000) return built.data
+    const data = answerFrom(store, days, avatarOverride ?? readAvatars)
+    built = { version: store.version, days, at: Date.now(), data }
+    return data
+  }
+
+  orca.panels.handle('timeline.load', async (input) => {
+    const days = normDays(input?.days)
+    if (!input?.peek && (input?.force || store.isStale(days))) {
+      const started = Date.now()
+      void store.refresh({ force: !!input?.force, days }).then(() => {
+        const s = store.sources().map((x) => `${x.id}=${x.ms ?? '-'}ms${x.ok ? '' : '!'}`)
+        orca.log(`timeline refresh ${Date.now() - started}ms (${days || 'all'} days): ${s.join(' ')}`)
+      })
+    }
+    if (input?.wait) await store.idle()
+    return answer(days)
   })
 
   orca.panels.handle('meetings.load', async (input) => {

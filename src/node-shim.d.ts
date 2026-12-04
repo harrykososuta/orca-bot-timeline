@@ -18,6 +18,9 @@ declare module 'node:fs' {
   export function readdirSync(path: string): string[]
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function statSync(path: string): { mtimeMs: number }
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): unknown
+  export function writeFileSync(path: string, data: string, encoding: 'utf8'): void
+  export function renameSync(from: string, to: string): void
 }
 declare module 'node:os' {
   export function homedir(): string

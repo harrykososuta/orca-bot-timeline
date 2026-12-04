@@ -23,7 +23,13 @@ Bot どうしが何を頼み、どう答えたかを、Orca の右サイドバ�
 
 ## しくみ
 
-- `src/worker.ts`：パネルの `timeline.load` に答える Node worker。`orca` CLI を `execFile` で呼び（Orca 同梱の `resources/bin/orca(.exe)` を自動で探す。設定 `orcaPath` で上書き可）、15 秒キャッシュ。Bot 一覧・チャット・Run 一覧・自動化一覧は 5 分キャッシュ。
+- `src/worker.ts`：パネルの `timeline.load` に答える Node worker。`orca` CLI を `execFile` で呼びます（Orca 同梱の `resources/bin/orca(.exe)` を自動で探す。設定 `orcaPath` で上書き可）。
+- 速さのしくみ（`src/refresh.ts`）：`orca` の 1 回の呼び出しに約 2 秒かかるため、
+  - **すぐ表示**：worker は最後に読んだ内容をメモリと、プラグインのデータフォルダ（Orca のユーザーデータの `plugins-data/<プラグインキー>/timeline-cache.json`、見つからなければ `~/.orca/plugin-cache/bot-timeline/`）に持ち、パネルを開いた瞬間にそれを返します。中身は CLI が返したメッセージ・タスク等そのもので、この PC の外には出ません。
+  - **裏で更新**：15 秒より古ければバックグラウンドで読み直し、見出しに「更新中…」。届いたソースから順に（メッセージが最初）`timeline.changed` をパネルへ送り、パネルは `peek` で取り直して差し替えます（通知を取りこぼしても 2 秒ごとに確認）。
+  - **読み直すのは変わりうるものだけ**：メッセージ・Run 一覧・自動化の実行履歴は毎回、Items は 2 分ごと、Bot 一覧・チャット・自動化の一覧は 30 分ごと（更新ボタンでは 5 分より古ければ。知らないチャットからのメールがあればチャットだけ早めに）。Run のタスクは、新しい Run・`updated_at` が変わった Run・未完了のタスクがある Run・新しいメールが来た Run だけ（完了済みの Run も 10 分ごとに念のため）。
+  - **既定は最近 7 日**：表示も Run のタスクの読み込みも 7 日分。下の「もっと見る」で 30 日 → すべて。要対応の Item のスレッドは古くても出します。
+  - 読めなかったソースは前回の内容を残して「読めませんでした（前回の内容を表示中）」。「データの取得元」に各ソースの所要時間を出します。worker のログ（`orca plugin logs`）にも 1 回の更新の時間を残します。
 - `src/sources.ts`：読み取り専用コマンドの許可リストと収集。`src/model.ts`：CLI の JSON → スレッドへの変換・フィルタ・日付（純粋関数）。
 - 見た目：やり取りはスレッドごとにカード（枠・余白つき）で、依頼の下に返事・完了報告が枠つきで ↳ 並びます。返事待ちは黄色、失敗・ブロッカーは赤の枠と色味。種類ごとのアイコン（依頼・質問・返事・完了報告・自動化の実行・状態）と、送り手・受け手のバッジ（Bot は Orca で設定したマスコットとその背景色、オーナー・worker・自動化は専用の記号）を付けます。アイコンは `assets/` の PNG で、`tools/make-icons.py` が描きます（Orca の `Image` は SVG を受け付けず、単体のアイコン部品もないため）。色つきの地に白い記号なので、ライト・ダークどちらでも読めます。対応は `src/icons.ts`。
 - Bot のアバター：`src/avatars.ts` が Orca の Bot フォルダ（`~/.orca/bots/<フォルダ>/bot.json`、なければ Orca のユーザーデータの `bots`）を読むだけで、`"avatar": "mascot:<ID>"` と `"avatarColor"` を取ります（CLI の `bot list` には出ないため）。ファイルの更新時刻が変わったときだけ読み直すので、Orca でアバターを変えると次の更新で反映されます。画像は `assets/mascots/<ID>-<色>.png`（Orca の全マスコット 20 種 × Orca の背景色 11 色、Orca と同じ角丸、暗い背景では Orca と同じく縁取りあり）。パレットにない色は一番近い色、`avatarColor` がなければ Orca の既定色 `#b3dbf4`。マスコット以外（アップロード画像など）や未知の ID は従来の頭文字バッジ。衣装（`avatarOutfit`）は描きません。
@@ -53,10 +59,12 @@ kawa が議長をする「動画 Topic 会議」を、1 会議ずつタイムラ
 orca plugin types .        # .orca/types を生成（tsconfig が参照）
 npx -p typescript tsc -p . --noEmit
 orca plugin test . --json  # src/*.test.ts(x)（架空データ src/fixtures.ts を使用）
-orca plugin check . --json # src/panel.check.ts（timeline / chains / noMascots / empty / failed）と src/meetings-panel.check.ts（list / full / running / broken / empty / failed）
+orca plugin check . --json # src/panel.check.ts（timeline / chains / noMascots / updating / firstOpen / empty / failed）と src/meetings-panel.check.ts（list / full / running / broken / empty / failed）
 python tools/make-icons.py # assets/ のアイコンを描き直す（Pillow が必要）
 node tools/extract-mascots.mjs # Orca 更新後に assets/mascots/ と src/mascots.ts を作り直す（インストール済み Orca の app.asar を読むだけ）
 orca plugin shot . --scenario timeline --json   # Orca のウィンドウを最小化した状態で
+orca plugin dev request . timeline.load --data '{"force":true,"wait":true}' --timeout-ms 120000 --json  # 全部読み終わるまでの時間
+orca plugin dev request . timeline.load --data '{}' --json  # 開いた瞬間に返る内容（最後に読んだもの）
 ```
 
 読み込み・有効化はオーナーの承認が必要です（`orca plugin dev watch .` が承認コマンドを表示します）。
