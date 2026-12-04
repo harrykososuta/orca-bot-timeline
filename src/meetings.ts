@@ -42,6 +42,11 @@ export interface MeetingEntry {
   stance?: string
   text: string
   messageId?: string
+  /**
+   * The research notes behind the message (sources, numbers), shown folded. From the entry's
+   * `detail` field, or from a reply written as "## 発言 … ## メモ …" (then `text` is the 発言 part).
+   */
+  detail?: string
 }
 
 export interface Decision {
@@ -205,6 +210,11 @@ export function parseMeeting(file: string, text: string, mtime = 0): Meeting | B
     if (topic) entry.topic = topic
     const stance = str(eo.stance).trim()
     if (stance) entry.stance = stance
+    const said = splitSpeech(text)
+    const detail = (str(eo.detail) || str(eo.memo)).trim()
+    if (detail) entry.detail = detail
+    else if (said.memo) entry.detail = said.memo
+    if (said.say !== text) entry.text = said.say
     const messageId = str(eo.messageId).trim()
     if (messageId) entry.messageId = messageId
     entries.push(entry)
@@ -469,7 +479,11 @@ export function fitMeeting(m: Meeting, maxBytes = 900_000): Meeting {
     if (JSON.stringify(out).length <= maxBytes) return out
     out = {
       ...out,
-      entries: out.entries.map((e) => (e.text.length > limit ? { ...e, text: e.text.slice(0, limit) + CUT } : e)),
+      entries: out.entries.map((e) => {
+        let x = e.text.length > limit ? { ...e, text: e.text.slice(0, limit) + CUT } : e
+        if (x.detail && x.detail.length > limit) x = { ...x, detail: x.detail.slice(0, limit) + CUT }
+        return x
+      }),
       decision:
         out.decision && out.decision.outline.length > limit * 4
           ? { ...out.decision, outline: out.decision.outline.slice(0, limit * 4) + CUT }
@@ -617,3 +631,50 @@ export function chosenSentence(m: Pick<Meeting, 'agenda' | 'decision'>): string 
   if (d.chosen.every((c) => byId.has(c))) return `${d.chosen.map((c) => `「${shortTitle(byId.get(c)!.title)}」`).join('と')}で作る`
   return d.chosen.map((c) => resolveTopicIds(c, m.agenda)).join('。')
 }
+
+/**
+ * A reply written as the SOULs ask — "## 発言" (what the bot says in the meeting) then "## メモ"
+ * (its notes and sources) — split in two. Anything else comes back whole as `say`.
+ */
+export function splitSpeech(text: string): { say: string; memo: string } {
+  const t = text.replace(/\r\n/g, '\n')
+  const say = t.match(/^#{1,4}\s*発言\s*[:：]?\s*$/m)
+  if (!say || say.index === undefined) return { say: text, memo: '' }
+  const after = t.slice(say.index + say[0].length)
+  const memo = after.match(/^#{1,4}\s*(メモ|調べたこと|根拠|詳細)[^\n]*$/m)
+  if (!memo || memo.index === undefined) return { say: after.trim() || text, memo: '' }
+  const spoken = after.slice(0, memo.index).trim()
+  return spoken ? { say: spoken, memo: after.slice(memo.index + memo[0].length).trim() } : { say: text, memo: '' }
+}
+
+/** A message as chat bubbles: one per paragraph (blank line), like separate chat posts. */
+export function bubbles(text: string): string[] {
+  const out: string[] = []
+  let fence = false
+  let cur: string[] = []
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    if (/^\s*```/.test(line)) fence = !fence
+    if (!fence && !line.trim()) {
+      if (cur.length) out.push(cur.join('\n'))
+      cur = []
+    } else cur.push(line)
+  }
+  if (cur.length) out.push(cur.join('\n'))
+  return out.filter((b) => b.trim())
+}
+
+/** Markdown → one plain line for a reply quote: no links, marks or headings. */
+export function plainLine(text: string, max = 60): string {
+  const t = text
+    .replace(/\r\n/g, '\n')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/^\s*(#{1,6}|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[*_`>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return t.length > max ? t.slice(0, max - 1) + '…' : t
+}
+
+/** A message too long to be a chat post (an old-style report): shown folded. */
+export const LONG_MESSAGE = 400

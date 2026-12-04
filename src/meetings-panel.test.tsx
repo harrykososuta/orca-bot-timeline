@@ -63,7 +63,7 @@ test('opening a meeting asks the worker for it and shows header, agenda, chat by
   assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), order.join(','))
   // stance chips (結論 is the default and not shown) and the reply line
   for (const s of ['賛成', '反対', '質問', '補足']) assert.ok(has(p, `"${s}"`), s)
-  assert.ok(has(p, '↳ Topic research の 1回目の意見への返事'))
+  assert.ok(has(p, '↳ Topic research（1回目の意見）への返事：'))
   // no bare agenda ids in what the owner reads
   assert.ok(!/[^A-Za-z0-9/_.-]t[123][^A-Za-z0-9_]/.test(t.replace(/"(key|value|src|href)":"[^"]*"/g, '')), 'no bare t1/t2/t3')
   assert.deepEqual(p.errors, [])
@@ -147,22 +147,22 @@ test('renamed bots keep their mascots: by bot.json name, by folder name; unknown
   assert.ok(t.lastIndexOf('assets/mascots/G1-b3dbf4.png', i) > t.lastIndexOf('"Kani"', i), 'mascot next to antigravity')
 })
 
-test('Slack-style chat: one header per run of the same speaker; long messages fold with 続きを読む', async () => {
+test('a chat: one header per run of a speaker, a bubble per paragraph, notes folded, reply quoted', async () => {
   const p = await open({ selected: SHAPED, files: shapedFiles() })
   const t = tree(p)
-  // Kani's two messages two minutes apart share one header (one bold name)
-  const kaniHeaders = t.split('"props":{"weight":"semibold"},"children":["Kani"]').length - 1
-  assert.equal(kaniHeaders, 1, t.match(/.{80}"Kani".{40}/g)?.join('\n'))
-  // the whole conversation shows by default
-  assert.ok(has(p, '4 行目は畳まれる'), 'full text by default')
-  await p.toggle({ label: '長い発言は先頭だけ表示' })
-  assert.ok(!has(p, '4 行目は畳まれる'), 'folded on request')
-  await p.press({ text: '続きを読む' })
-  assert.ok(has(p, '4 行目は畳まれる'))
-  await p.press({ text: '折りたたむ' })
-  assert.ok(!has(p, '4 行目は畳まれる'))
-  // a reply quotes the start of the message it answers
-  assert.ok(has(p, '↳ Kani の 1回目の意見への返事'))
+  // Kani's messages a minute apart share one header (one bold name)
+  assert.equal(t.split('"props":{"weight":"semibold"},"children":["Kani"]').length - 1, 1)
+  // 発言: three paragraphs → three bubbles, in spoken words; the メモ is behind メモと出典
+  for (const s of ['Kani です。結論から言うと', '根拠は外部検証まであって', 'Mendako さん、見出しに数字を出すなら']) assert.ok(has(p, s), s)
+  assert.ok(!has(p, '## 発言') && !has(p, '## メモ'), 'the headings are not shown')
+  const memo = t.indexOf('"title":"メモと出典"')
+  assert.ok(memo >= 0 && t.indexOf('メモの 4 行目') > memo, 'notes inside メモと出典')
+  assert.ok((t.match(/"radius":"lg"/g) ?? []).length >= 3, 'bubbles')
+  // an old-style long report: its start in a bubble, the rest behind 全文を見る
+  assert.ok(has(p, '"title":"全文を見る"'))
+  // a reply quotes one plain line of the message it answers
+  assert.ok(has(p, '↳ Kani（1回目の意見）への返事：Kani です。結論から言うと「心電図案」を推します。'))
+  assert.deepEqual(p.errors, [])
 })
 
 test('a selected file that turned broken says so and shows the list', async () => {

@@ -191,9 +191,16 @@ export const SHAPED_MEETING = {
       speaker: 'Kani',
       stance: '結論',
       replyTo: 0,
-      text: '**t1【心電図】を推します**\n- 根拠は中。\n- 外部検証あり。\n- 4 行目は畳まれる。\n- 5 行目も畳まれる。'
+      text:
+        '## 発言\nKani です。結論から言うと t1 を推します。\n\n根拠は外部検証まであって、中くらいの強さです。\n\nMendako さん、見出しに数字を出すなら病名も添えてください。\n\n## メモ\n- 根拠は中。[JAHA](https://example.org/jaha)\n- メモの 4 行目。'
     },
     { at: '2026-12-05T15:03:00+09:00', round: '1回目 意見', speaker: 'Kani', text: '追記：t2 は抄録だけです。' },
+    {
+      at: '2026-12-05T15:03:30+09:00',
+      round: '1回目 意見',
+      speaker: 'Kani',
+      text: '**古い形の長い報告**\n' + '- 長い報告の行です。\n'.repeat(60)
+    },
     { at: '2026-12-05T15:04:00+09:00', round: '1回目 意見', speaker: 'antigravity', stance: '結論', replyTo: 0, text: '### 構成の視点\nt4 を推します。' },
     { at: '2026-12-05T15:10:00+09:00', round: '2回目 反論', speaker: 'Mendako', stance: '反論', replyTo: 1, text: 't1→t4 の順なら納得です。' },
     {

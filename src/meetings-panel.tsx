@@ -25,7 +25,6 @@ import {
   settings,
   Skeleton,
   Stack,
-  Switch,
   Text,
   update,
   type PanelContext
@@ -40,6 +39,9 @@ import {
   conclusion,
   filterByTopic,
   meetingDateLabel,
+  bubbles,
+  LONG_MESSAGE,
+  plainLine,
   previewMarkdown,
   resolveTopicIds,
   roundLabel,
@@ -69,12 +71,8 @@ const loading = atom(false)
 const loadError = atom<string | null>(null)
 const selected = atom('selectedMeeting', '', { persist: 'plugin' })
 const topicFilter = atom('meetingTopic', ALL_TOPICS)
-/** Messages opened with 続きを読む, by `<file>#<index>`. */
+/** Messages whose notes (or whole old-style report) are open, by `<file>#<index>`. */
 const expanded = atom<Record<string, boolean>>({})
-/** Reply lines whose quoted message is shown, by `<file>#<index>`. */
-const quotes = atom<Record<string, boolean>>({})
-/** Off: every message in full, so the conversation reads as it happened. */
-const foldLong = atom('meetingFoldLong', false, { persist: 'plugin' })
 
 let generation = 0
 
@@ -182,12 +180,6 @@ function Speaker({ name, role }: { name: string; role?: string }) {
       ) : null}
     </Row>
   )
-}
-
-/** A topic by its title, never by its bare id. */
-function topicTitle(m: Meeting, id: string): string {
-  const t = m.agenda.find((a) => a.id === id)
-  return t ? `「${shortTitle(t.title)}」` : resolveTopicIds(id, m.agenda)
 }
 
 // ---------- list ----------
@@ -475,58 +467,60 @@ function toggle(a: typeof expanded, key: string): void {
   update(a, (prev) => ({ ...prev, [key]: !prev[key] }))
 }
 
-/** "↳ Kani の 1回目の意見への返事"; pressing it shows the start of that message here. */
+/** A LINE-style reply quote: "↳ Kani（1回目の意見）" and the first words of that message. */
 function ReplyLine({ m, e }: { m: Meeting; e: MeetingEntry }) {
   const to = m.entries.find((x) => x.index === e.replyTo)
-  const key = entryKey(m, e)
-  const open = !!read(quotes)[key]
   if (!to) {
     return (
       <Text size="xs" muted>
-        ↳ 前の発言への返事（元の発言が見つかりません）
+        ↳ 前の発言への返事
       </Text>
     )
   }
-  const quote = open ? previewMarkdown(to.text, 6, 600) : previewMarkdown(to.text, 1, 90)
   return (
-    <Box border radius="sm" paddingX="sm" paddingY="xs" background="muted" gap="xs">
-      <Row gap="xs" align="center" wrap>
-        <Mascot name={to.speaker} size={16} />
-        <Text size="xs" weight="medium">{`↳ ${to.speaker} の ${roundLabel(to.round)}への返事`}</Text>
-        <Text size="xs" muted>
-          {clockLabel(to.at, m.startedAt)}
-        </Text>
-      </Row>
-      <Prose m={m} text={quote.preview} />
-      {quote.cut || open ? (
-        <Row>
-          <Link onPress={() => toggle(quotes, key)}>{open ? '引用を短くする' : '引用をもっと見る'}</Link>
-        </Row>
-      ) : null}
+    <Row gap="xs" align="center">
+      <Mascot name={to.speaker} size={14} />
+      <Text size="xs" muted truncate>
+        {`↳ ${to.speaker}（${roundLabel(to.round)}）への返事：${plainLine(resolveTopicIds(to.text, m.agenda, 'field'), 50)}`}
+      </Text>
+    </Row>
+  )
+}
+
+/** One chat post: a rounded bubble. */
+function Bubble({ m, text }: { m: Meeting; text: string }) {
+  return (
+    <Box background="muted" radius="lg" paddingX="sm" paddingY="xs" maxWidth="100%">
+      <Prose m={m} text={text} />
     </Box>
   )
 }
 
-/** One message body: the whole text, or with 先頭だけ表示 on, the first lines and 続きを読む. */
+/**
+ * One message as chat posts: each paragraph of what the bot said is its own bubble; the notes
+ * and sources behind it are folded under メモと出典. An old-style long report shows its start
+ * in a bubble and the rest behind 全文を見る.
+ */
 function MessageBody({ m, e }: { m: Meeting; e: MeetingEntry }) {
   const key = entryKey(m, e)
   const open = !!read(expanded)[key]
-  const folded = previewMarkdown(e.text)
-  const cut = read(foldLong) && folded.cut
-  const preview = folded.preview
+  const report = !e.detail && e.text.length > LONG_MESSAGE
+  const posts = report ? [previewMarkdown(e.text, 3, 160).preview] : bubbles(e.text)
   return (
     <Stack gap="xs">
-      {e.topic ? (
-        <Text size="xs" muted>
-          {`議題：${topicTitle(m, e.topic)}`}
-        </Text>
-      ) : null}
       {e.replyTo !== undefined ? <ReplyLine m={m} e={e} /> : null}
-      <Prose m={m} text={open || !cut ? e.text : preview} />
-      {cut ? (
-        <Row>
-          <Link onPress={() => toggle(expanded, key)}>{open ? '折りたたむ' : '続きを読む'}</Link>
-        </Row>
+      {posts.map((b, i) => (
+        <Bubble key={i} m={m} text={b} />
+      ))}
+      {report ? (
+        <Collapsible title="全文を見る" description={`長い報告（${e.text.length.toLocaleString()} 字）`} open={open} onChange={() => toggle(expanded, key)}>
+          <Prose m={m} text={e.text} />
+        </Collapsible>
+      ) : null}
+      {e.detail ? (
+        <Collapsible title="メモと出典" description="この発言の根拠" open={open} onChange={() => toggle(expanded, key)}>
+          <Prose m={m} text={e.detail} />
+        </Collapsible>
       ) : null}
     </Stack>
   )
@@ -534,33 +528,36 @@ function MessageBody({ m, e }: { m: Meeting; e: MeetingEntry }) {
 
 const AVATAR = 32
 
-/** Slack-style: the mascot on the left, a header line, then each message of the run. */
+/** Chat-style: the mascot on the left, the name line, then each message of the run. */
 function MessageGroup({ m, speaker, entries }: { m: Meeting; speaker: string; entries: MeetingEntry[] }) {
   const role = m.participants.find((p) => p.bot === speaker)?.role || (speaker === m.chair ? '議長' : '')
+  const d = read(data)
   return (
     <Row gap="sm" align="start">
       <Box width={AVATAR} height={AVATAR} shrink={false}>
-        <Image src={actorIcon(speaker, read(data)?.avatars, read(data)?.avatarAliases)} alt="" size="full" fit="contain" rounded />
+        <Image src={actorIcon(speaker, d?.avatars, d?.avatarAliases)} alt="" size="full" fit="contain" rounded />
       </Box>
-      <Box grow gap="sm" minWidth={0}>
+      <Box grow gap="xs" minWidth={0}>
         {entries.map((e, i) => (
           <Stack key={e.index} gap="xs">
-            <Row gap="xs" align="center" wrap>
-              {i === 0 ? (
-                <>
-                  <Text weight="semibold">{speaker}</Text>
-                  {role ? (
-                    <Text size="xs" muted>
-                      {role}
-                    </Text>
-                  ) : null}
-                </>
-              ) : null}
-              <Text size="xs" muted>
-                {clockLabel(e.at, m.startedAt)}
-              </Text>
-              {e.stance && e.stance !== '結論' ? <Badge tone={STANCE_TONE[e.stance] ?? 'neutral'}>{e.stance}</Badge> : null}
-            </Row>
+            {i === 0 || e.stance === '反論' || e.stance === '反対' || e.stance === '質問' ? (
+              <Row gap="xs" align="center" wrap>
+                {i === 0 ? (
+                  <>
+                    <Text weight="semibold">{speaker}</Text>
+                    {role ? (
+                      <Text size="xs" muted>
+                        {role}
+                      </Text>
+                    ) : null}
+                  </>
+                ) : null}
+                <Text size="xs" muted>
+                  {clockLabel(e.at, m.startedAt)}
+                </Text>
+                {e.stance && e.stance !== '結論' ? <Badge tone={STANCE_TONE[e.stance] ?? 'neutral'}>{e.stance}</Badge> : null}
+              </Row>
+            ) : null}
             <MessageBody m={m} e={e} />
           </Stack>
         ))}
@@ -596,14 +593,11 @@ function Chat({ m }: { m: Meeting }) {
     <Stack gap="sm">
       <Row justify="between" align="center" gap="sm" wrap>
         <Heading level={3}>{`会議の会話（${m.entries.length} 件）`}</Heading>
-        <Row gap="sm" align="center" wrap>
-          <Switch label="長い発言は先頭だけ表示" checked={read(foldLong)} onChange={(v) => set(foldLong, v)} />
-          {m.agenda.length && m.entries.some((e) => e.topic) ? (
-            <Box minWidth={160}>
-              <Select label="議題で絞り込み" labelHidden value={shownTopic} options={options} onChange={(v) => set(topicFilter, v)} />
-            </Box>
-          ) : null}
-        </Row>
+        {m.agenda.length && m.entries.some((e) => e.topic) ? (
+          <Box minWidth={160}>
+            <Select label="議題で絞り込み" labelHidden value={shownTopic} options={options} onChange={(v) => set(topicFilter, v)} />
+          </Box>
+        ) : null}
       </Row>
       {m.skipped ? (
         <Text size="xs" muted>

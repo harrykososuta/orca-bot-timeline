@@ -228,3 +228,16 @@ test('decision: title, chosen as a sentence, outline as a list', () => {
   assert.deepEqual(meetingsModule.chosenIds(m), ['t1'])
   assert.equal(meetingsModule.chosenSentence(m), '「AAAAAAAAAA タイトル」で作る')
 })
+
+test('a reply in 発言 / メモ form splits; anything else stays whole', () => {
+  const { splitSpeech, bubbles, plainLine } = meetingsModule
+  assert.deepEqual(splitSpeech('## 発言\nA です。\n\nB です。\n\n## メモ\n- 出典'), { say: 'A です。\n\nB です。', memo: '- 出典' })
+  assert.deepEqual(splitSpeech('ただの文'), { say: 'ただの文', memo: '' })
+  assert.deepEqual(bubbles('a\nb\n\nc'), ['a\nb', 'c'])
+  assert.equal(plainLine('**太字** と [リンク](https://x.org) - です'), '太字 と リンク - です')
+  const m = parseMeeting('x.json', JSON.stringify({ id: 'x', entries: [{ speaker: 'Kani', text: '## 発言\nやあ\n## メモ\n詳細' }, { speaker: 'k', text: 't', detail: 'd' }] }))
+  assert.ok(!isBroken(m))
+  assert.equal(m.entries[0].text, 'やあ')
+  assert.equal(m.entries[0].detail, '詳細')
+  assert.equal(m.entries[1].detail, 'd')
+})
