@@ -15,6 +15,12 @@ declare module 'node:child_process' {
 }
 declare module 'node:fs' {
   export function existsSync(path: string | URL): boolean
+  export function readdirSync(path: string): string[]
+  export function readFileSync(path: string, encoding: 'utf8'): string
+  export function statSync(path: string): { mtimeMs: number }
+}
+declare module 'node:os' {
+  export function homedir(): string
 }
 declare module 'node:path' {
   export function dirname(path: string): string

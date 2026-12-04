@@ -1,5 +1,7 @@
 // Made-up data in the exact shapes the `orca` CLI prints (ids and text are invented), used by
 // the tests and by `orca plugin check` scenarios.
+import type { AvatarReader } from './avatars'
+import type { BotAvatar } from './model'
 import type { CliRunner } from './sources'
 
 export const KAWA_CHAT = 'aaaaaaaa-0000-4000-8000-000000000001'
@@ -245,4 +247,17 @@ export function fixtureCli(calls: string[][] = []): CliRunner {
     if (cmd.startsWith('automations runs')) return { runs: fixture.automationRuns }
     throw new Error(`unexpected command: ${args.join(' ')}`)
   }
+}
+
+/** What the bots' bot.json files say about their pictures (Topic research has none we know). */
+export const fixtureAvatars: Record<string, BotAvatar> = {
+  kawa: { mascot: 'E1', color: '#f8cfa8' },
+  'TTS check': { mascot: 'I1' }
+}
+
+export function fixtureAvatarReader(): AvatarReader {
+  return () => ({
+    avatars: { ...fixtureAvatars },
+    source: { id: 'avatars', label: 'Bot のアバター（bot.json）', ok: true, count: Object.keys(fixtureAvatars).length }
+  })
 }

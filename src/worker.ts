@@ -4,6 +4,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { avatarReader, type AvatarReader } from './avatars'
 import { buildTimeline, plain, type TimelineData } from './model'
 import { cachingRunner, collect, type CliRunner } from './sources'
 import './protocol'
@@ -94,16 +95,33 @@ export function setCliRunnerForTests(runner: CliRunner | null): void {
   runnerOverride = runner
 }
 
-export async function loadTimeline(cli: CliRunner): Promise<TimelineData> {
+let avatarOverride: AvatarReader | null = null
+/** Tests replace the bot.json reader so they never read the real bot folders. */
+export function setAvatarReaderForTests(reader: AvatarReader | null): void {
+  avatarOverride = reader
+}
+
+export async function loadTimeline(cli: CliRunner, avatars?: AvatarReader): Promise<TimelineData> {
   const { raw, sources } = await collect(cli)
   const built = buildTimeline(raw)
-  return plain(fitAnswer({ ...built, sources, fetchedAt: Date.now() }))
+  let pictures: TimelineData['avatars'] = {}
+  if (avatars) {
+    try {
+      const read = avatars()
+      pictures = read.avatars
+      sources.push(read.source)
+    } catch (err) {
+      sources.push({ id: 'avatars', label: 'Bot のアバター（bot.json）', ok: false, error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  return plain(fitAnswer({ ...built, sources, fetchedAt: Date.now(), avatars: pictures }))
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   let cached: { at: number; data: TimelineData } | null = null
   let inflight: Promise<TimelineData> | null = null
   let shared: { path: string; runner: CliRunner } | null = null
+  const readAvatars = avatarReader()
 
   const runner = async (): Promise<CliRunner> => {
     if (runnerOverride) return runnerOverride
@@ -124,7 +142,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!inflight) {
       inflight = (async () => {
         try {
-          const data = await loadTimeline(await runner())
+          const data = await loadTimeline(await runner(), avatarOverride ?? readAvatars)
           cached = { at: Date.now(), data }
           return data
         } finally {

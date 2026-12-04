@@ -92,12 +92,22 @@ export interface SourceStatus {
   error?: string
 }
 
+/** A bot's picture as Orca's bot.json sets it: `"avatar": "mascot:<ID>"`, `"avatarColor"`. */
+export interface BotAvatar {
+  /** Mascot id such as `E1`; absent for an uploaded picture or no picture. */
+  mascot?: string
+  /** `#rrggbb` background; absent means Orca's default. */
+  color?: string
+}
+
 export interface TimelineData {
   threads: Thread[]
   bots: string[]
   needsYou: ItemRef[]
   sources: SourceStatus[]
   fetchedAt: number
+  /** Bot name → its avatar (from bot.json). Bots missing here get the initial badge. */
+  avatars?: Record<string, BotAvatar>
 }
 
 // ---------- raw shapes (only the fields we read; everything optional) ----------

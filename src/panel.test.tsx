@@ -79,7 +79,11 @@ test('each exchange is a card with a kind icon and a badge per sender and recipi
   for (const kind of ['request', 'question', 'reply', 'report', 'automation']) {
     assert.ok(tree.includes(`assets/kinds/${kind}.png`), kind)
   }
-  assert.ok(tree.includes(`"${actorIcon('kawa')}"`), 'bot badge')
+  // Bots with an Orca mascot show it on their avatar colour; the others keep the initial badge.
+  assert.ok(tree.includes('"assets/mascots/E1-f8cfa8.png"'), 'kawa mascot')
+  assert.ok(tree.includes('"assets/mascots/I1-b3dbf4.png"'), 'TTS check mascot on the default colour')
+  assert.ok(tree.includes(`"${actorIcon('Topic research')}"`), 'initial badge for a bot without a mascot')
+  assert.ok(!tree.includes(`"${actorIcon('kawa')}"`), 'no initial badge for kawa')
   assert.ok(tree.includes('"assets/actors/worker.png"'), 'worker badge')
   assert.ok(tree.includes('"assets/actors/automation.png"'), 'automation badge')
   // Blocked or failed threads keep a red card, waiting ones a yellow card.
