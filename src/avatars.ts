@@ -67,6 +67,8 @@ export interface AvatarRead {
    * bot to "Mendako" finds the right mascot this way.
    */
   aliases?: Record<string, string>
+  /** Bot name → its folder path on disk (for matching `workspace.list`'s `path`). */
+  folders?: Record<string, string>
   source: SourceStatus
 }
 
@@ -78,17 +80,19 @@ export function avatarReader(fs: AvatarFs = nodeFs, roots: () => string[] = () =
   return () => {
     const avatars: Record<string, BotAvatar> = {}
     const aliases: Record<string, string> = {}
+    const folders: Record<string, string> = {}
     const errors: string[] = []
     const seen = new Set<string>()
     for (const root of roots()) {
-      let folders: string[]
+      let folderNames: string[]
       try {
-        folders = fs.readdir(root)
+        folderNames = fs.readdir(root)
       } catch {
         continue // this root does not exist here
       }
-      for (const folder of folders) {
-        const file = join(root, folder, 'bot.json')
+      for (const folder of folderNames) {
+        const dir = join(root, folder)
+        const file = join(dir, 'bot.json')
         const mtime = fs.mtime(file)
         if (mtime === null) continue
         seen.add(file)
@@ -104,6 +108,7 @@ export function avatarReader(fs: AvatarFs = nodeFs, roots: () => string[] = () =
         }
         if (hit.bot && !(hit.bot.name in avatars)) {
           avatars[hit.bot.name] = hit.bot.avatar
+          folders[hit.bot.name] = dir
           for (const alias of [folder, hit.bot.id, hit.bot.id && `bot:${hit.bot.id}`]) {
             const key = alias.trim().toLowerCase()
             if (key && !(key in aliases)) aliases[key] = hit.bot.name
@@ -117,6 +122,6 @@ export function avatarReader(fs: AvatarFs = nodeFs, roots: () => string[] = () =
     const source: SourceStatus = errors.length
       ? { id: 'avatars', label, ok: false, count, error: errors.join(' / ') }
       : { id: 'avatars', label, ok: true, count }
-    return { avatars, aliases, source }
+    return { avatars, aliases, folders, source }
   }
 }

@@ -9,17 +9,30 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { avatarReader, type AvatarReader } from './avatars'
+import {
+  buildBotsList,
+  matchWorkspace,
+  parseBotChats,
+  parseBotsCache,
+  parseRawBots,
+  pickFallbackChat,
+  type BotsCache,
+  type BotsData,
+  type RawWorkspace
+} from './bots'
 import { meetingsFolder, meetingsReader } from './meeting-files'
 import { loadMeetings, type MeetingsReader } from './meetings'
-import { buildTimeline, plain, type TimelineData } from './model'
+import { buildTimeline, plain, type SourceStatus, type TimelineData } from './model'
 import { cutoffFor, parseSnapshot, TimelineStore, type Snapshot } from './refresh'
-import type { CliRunner } from './sources'
+import { assertReadOnly, type CliRunner } from './sources'
 import './protocol'
 
 const MAX_ANSWER_BYTES = 900_000
 /** The panel shows this many days unless it asks for more (0 = all). */
 export const DEFAULT_DAYS = 7
 const SNAPSHOT_FILE = 'timeline-cache.json'
+const BOTS_CACHE_FILE = 'bots-cache.json'
+const BOTS_LIST_TTL = 5 * 60_000
 
 /** Where the `orca` executable is: the setting, next to this Orca, or on PATH. */
 export function resolveOrcaPath(setting: unknown): string {
@@ -104,6 +117,12 @@ export function setCliRunnerForTests(runner: CliRunner | null): void {
   runnerOverride = runner
 }
 
+let actionRunnerOverride: CliRunner | null = null
+/** Tests replace explicit action CLI commands (e.g. `bot chats open`). */
+export function setActionRunnerForTests(runner: CliRunner | null): void {
+  actionRunnerOverride = runner
+}
+
 let avatarOverride: AvatarReader | null = null
 /** Tests replace the bot.json reader so they never read the real bot folders. */
 export function setAvatarReaderForTests(reader: AvatarReader | null): void {
@@ -128,6 +147,12 @@ export function setSnapshotIoForTests(io: SnapshotIo | null): void {
   snapshotOverride = io
 }
 
+let botsCacheOverride: SnapshotIo | null = null
+/** Tests keep the bots cache in memory (also the default whenever the CLI is replaced). */
+export function setBotsCacheIoForTests(io: SnapshotIo | null): void {
+  botsCacheOverride = io
+}
+
 /** Orca's per-plugin data folder (`plugins-data/<plugin key>` in Orca's user data), or a folder
  * of our own under ~/.orca when Orca's cannot be found. */
 export function snapshotFolder(env: Record<string, string | undefined> = process.env, platform = process.platform, home = homedir()): string {
@@ -150,8 +175,8 @@ export function snapshotFolder(env: Record<string, string | undefined> = process
   return join(home, '.orca', 'plugin-cache', 'bot-timeline')
 }
 
-export function fileSnapshotIo(folder = snapshotFolder()): SnapshotIo {
-  const file = join(folder, SNAPSHOT_FILE)
+export function fileSnapshotIo(folder = snapshotFolder(), filename = SNAPSHOT_FILE): SnapshotIo {
+  const file = join(folder, filename)
   return {
     load: () => {
       try {
@@ -227,6 +252,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const readAvatars = avatarReader()
   const readMeetings = meetingsReader()
   const io = snapshotOverride ?? (runnerOverride ? memorySnapshotIo() : fileSnapshotIo())
+  const botsIo = botsCacheOverride ?? (runnerOverride ? memorySnapshotIo() : fileSnapshotIo(snapshotFolder(), BOTS_CACHE_FILE))
 
   const runner = async (): Promise<CliRunner> => {
     if (runnerOverride) return runnerOverride
@@ -319,5 +345,206 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('meetings.load', async (input) => {
     const m = meetingsOverride ?? { reader: readMeetings, folder: meetingsFolder() }
     return loadMeetings(m.reader, m.folder, input?.selected, avatarOverride ?? readAvatars)
+  })
+
+  // ---------- Bots 一覧 ----------
+
+  const readOnlyCli = async (args: string[]): Promise<unknown> => {
+    assertReadOnly(args)
+    return (await runner())(args)
+  }
+
+  /** Explicit action runner: only opens a specific bot chat (never mixes into READ_ONLY_COMMANDS). */
+  const openChatCli = async (bot: string, chatId: string): Promise<unknown> => {
+    const args = ['bot', 'chats', 'open', chatId, '--bot', bot, '--focus', '--json']
+    const run = actionRunnerOverride ?? (await runner())
+    return run(args)
+  }
+
+  let botsCache: BotsCache | null = null
+  try {
+    botsCache = parseBotsCache(botsIo.load())
+  } catch {
+    botsCache = null
+  }
+
+  orca.panels.handle('bots.load', async (input): Promise<BotsData> => {
+    const force = !!input?.force
+    const sources: SourceStatus[] = []
+
+    // 1. Avatars, aliases & folder paths (mtime-cached).
+    let avatars: BotsData['avatars'] = {}
+    let aliases: BotsData['avatarAliases'] = {}
+    let folders: Record<string, string> = {}
+    try {
+      const a = (avatarOverride ?? readAvatars)()
+      avatars = a.avatars
+      aliases = a.aliases ?? {}
+      folders = a.folders ?? {}
+      sources.push(a.source)
+    } catch (err) {
+      sources.push({
+        id: 'avatars',
+        label: 'Bot のアバター（bot.json）',
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+
+    // 2. Live workspaces & statuses (never fails the whole request if denied or unavailable).
+    let workspaces: RawWorkspace[] = []
+    try {
+      const wsStart = Date.now()
+      const res = await orca.host.call('workspace.list', { includeStatus: true })
+      workspaces = (res.workspaces ?? []) as RawWorkspace[]
+      sources.push({
+        id: 'workspaces',
+        label: 'ワークスペース状態（workspace.list）',
+        ok: true,
+        count: workspaces.length,
+        ms: Date.now() - wsStart
+      })
+    } catch (err) {
+      sources.push({
+        id: 'workspaces',
+        label: 'ワークスペース状態（workspace.list）',
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+
+    // 3. `orca bot list --json` (read-only CLI, cached in memory + bots-cache.json).
+    const now = Date.now()
+    const cacheFresh = !force && !!botsCache && botsCache.botsAt > 0 && now - botsCache.botsAt < BOTS_LIST_TTL
+    let botsSource: SourceStatus
+    if (cacheFresh && botsCache) {
+      botsSource = {
+        id: 'bots',
+        label: 'Bot 一覧（orca bot list）',
+        ok: true,
+        count: botsCache.bots.length,
+        at: botsCache.botsAt,
+        ms: botsCache.botsMs
+      }
+    } else {
+      const start = Date.now()
+      try {
+        const res = await readOnlyCli(['bot', 'list', '--json'])
+        const list = parseRawBots(res)
+        const ms = Date.now() - start
+        botsCache = { version: 1, bots: list, botsAt: Date.now(), botsMs: ms }
+        try {
+          botsIo.save(JSON.stringify(botsCache))
+        } catch (err) {
+          orca.log(`bots-cache.json を保存できませんでした: ${err instanceof Error ? err.message : String(err)}`)
+        }
+        botsSource = {
+          id: 'bots',
+          label: 'Bot 一覧（orca bot list）',
+          ok: true,
+          count: list.length,
+          at: botsCache.botsAt,
+          ms
+        }
+      } catch (err) {
+        botsSource = {
+          id: 'bots',
+          label: 'Bot 一覧（orca bot list）',
+          ok: false,
+          count: botsCache ? botsCache.bots.length : undefined,
+          at: botsCache?.botsAt || undefined,
+          ms: Date.now() - start,
+          error: err instanceof Error ? err.message : String(err)
+        }
+      }
+    }
+    sources.unshift(botsSource)
+
+    const bots = buildBotsList(botsCache?.bots ?? [], workspaces, folders)
+    return plain({
+      bots,
+      avatars,
+      avatarAliases: aliases,
+      sources,
+      fetchedAt: Date.now()
+    })
+  })
+
+  orca.panels.handle('bots.chats', async (input) => {
+    const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
+    if (!bot) throw new Error('Bot 名が指定されていません')
+    const res = await readOnlyCli(['bot', 'chats', '--bot', bot, '--json'])
+    return plain({
+      bot,
+      chats: parseBotChats(res),
+      fetchedAt: Date.now()
+    })
+  })
+
+  orca.panels.handle('bots.open', async (input) => {
+    const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
+    if (!bot) return { opened: false, via: 'workspace' as const, error: 'Bot 名が指定されていません' }
+
+    const chatId = typeof input?.chatId === 'string' ? input.chatId.trim() : ''
+    if (chatId) {
+      try {
+        await openChatCli(bot, chatId)
+        return { opened: true, via: 'chat' as const }
+      } catch (err) {
+        return { opened: false, via: 'chat' as const, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+
+    // Bot click: prefer workspace.open (using provided workspaceId, or re-resolving via workspace.list).
+    let workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+    if (!workspaceId) {
+      try {
+        let folders: Record<string, string> | undefined
+        try {
+          folders = (avatarOverride ?? readAvatars)().folders
+        } catch {
+          folders = undefined
+        }
+        const list = await orca.host.call('workspace.list', { includeStatus: false })
+        const matched = matchWorkspace(bot, folders, (list.workspaces ?? []) as RawWorkspace[])
+        if (matched?.id) workspaceId = matched.id
+      } catch {
+        // fall through to chat fallback
+      }
+    }
+
+    let workspaceErr: string | null = null
+    if (workspaceId) {
+      try {
+        await orca.host.call('workspace.open', { workspaceId })
+        return { opened: true, via: 'workspace' as const }
+      } catch (err) {
+        workspaceErr = err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    // Fallback: open Home chat (or newest open chat) via `orca bot chats open`.
+    try {
+      const chatsRes = await readOnlyCli(['bot', 'chats', '--bot', bot, '--json'])
+      const fallback = pickFallbackChat(parseBotChats(chatsRes))
+      if (!fallback) {
+        return {
+          opened: false,
+          via: 'chat' as const,
+          error: workspaceErr
+            ? `${workspaceErr}（開けるチャットも見つかりませんでした）`
+            : '開けるチャットが見つかりませんでした'
+        }
+      }
+      await openChatCli(bot, fallback.id)
+      return { opened: true, via: 'chat' as const }
+    } catch (err) {
+      const chatErr = err instanceof Error ? err.message : String(err)
+      return {
+        opened: false,
+        via: 'chat' as const,
+        error: workspaceErr ? `${workspaceErr} / ${chatErr}` : chatErr
+      }
+    }
   })
 }

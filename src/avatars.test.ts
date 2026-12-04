@@ -75,11 +75,13 @@ test('no bot folder at all is not an error', () => {
   assert.equal(r.source.count, 0)
 })
 
-test('aliases: folder name and id lead to the bot.json name', () => {
+test('aliases and folders: folder name, id and folder path map to the bot.json name', () => {
   const files: Record<string, { text: string; mtime: number }> = {
     'R/antigravity/bot.json': { text: '{"id":"19f2","name":"Mendako","avatar":"mascot:G1"}', mtime: 1 },
     'R/codex-2/bot.json': { text: '{"id":"0d6a","name":"Kani","avatar":"mascot:J1","avatarColor":"#f8cfa8"}', mtime: 1 }
   }
   const r = avatarReader(fakeFs(files, []), () => ['R'])()
   assert.deepEqual(r.aliases, { antigravity: 'Mendako', '19f2': 'Mendako', 'bot:19f2': 'Mendako', 'codex-2': 'Kani', '0d6a': 'Kani', 'bot:0d6a': 'Kani' })
+  assert.equal(r.folders?.Mendako.replace(/\\/g, '/'), 'R/antigravity')
+  assert.equal(r.folders?.Kani.replace(/\\/g, '/'), 'R/codex-2')
 })

@@ -1,6 +1,8 @@
 // Runs src/worker.ts's activate(orca) over a mock host, with the CLI replaced by fixtures.
-import { afterEach, assert, mountWorker, test } from 'orca/testing'
-import { fixtureAvatarReader, fixtureCli } from './fixtures'
+import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import type { BotChatsData, BotOpenResult, BotsData } from './bots'
+import { fixtureBotFolders, fixtureRawBots, fixtureRawChats, fixtureWorkspaces } from './bots-fixtures'
+import { fixtureAliases, fixtureAvatarReader, fixtureAvatars, fixtureCli } from './fixtures'
 import { meetingFiles } from './meeting-fixtures'
 import { readMeetingTexts, type MeetingsData } from './meetings'
 import type { TimelineData } from './model'
@@ -8,7 +10,9 @@ import * as main from './worker'
 
 afterEach(() => {
   main.setSnapshotIoForTests(null)
+  main.setBotsCacheIoForTests(null)
   main.setCliRunnerForTests(null)
+  main.setActionRunnerForTests(null)
   main.setAvatarReaderForTests(null)
   main.setMeetingsReaderForTests(null)
 })
@@ -204,4 +208,155 @@ test('meetings.load survives a reader that throws', async () => {
   assert.deepEqual(r.meetings, [])
   assert.ok(r.sources.some((s) => s.id === 'meetings' && !s.ok && s.error === 'EPERM'))
   await worker.deactivate()
+})
+
+// ---------- Bots 一覧 ----------
+
+function botsFixtureAvatarReader() {
+  return () => ({
+    avatars: { ...fixtureAvatars },
+    aliases: { ...fixtureAliases },
+    folders: { ...fixtureBotFolders },
+    source: { id: 'avatars', label: 'Bot のアバター（bot.json）', ok: true, count: Object.keys(fixtureAvatars).length }
+  })
+}
+
+function botsFixtureCli(calls: string[][] = []) {
+  return async (args: string[]) => {
+    calls.push([...args])
+    const cmd = args.filter((a) => !a.startsWith('-')).slice(0, 3).join(' ')
+    const flag = (name: string) => {
+      const i = args.indexOf(name)
+      return i >= 0 ? args[i + 1] : undefined
+    }
+    if (cmd === 'bot list') return { bots: fixtureRawBots }
+    if (cmd.startsWith('bot chats')) return { bot: flag('--bot'), chats: fixtureRawChats[flag('--bot') ?? ''] ?? [] }
+    throw new Error(`unexpected cli: ${args.join(' ')}`)
+  }
+}
+
+test('bots.load merges avatars, workspaces and bot list, and caches in memory + bots-cache.json', async () => {
+  const cliCalls: string[][] = []
+  let savedCache: string | null = null
+  main.setCliRunnerForTests(botsFixtureCli(cliCalls))
+  main.setAvatarReaderForTests(botsFixtureAvatarReader())
+  main.setBotsCacheIoForTests({ load: () => savedCache, save: (t) => (savedCache = t) })
+
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: fixtureWorkspaces, truncated: false }
+    }
+  })
+  let worker = await mountWorker(main, { host })
+  const first = (await worker.request('bots.load', {})) as BotsData
+  assert.equal(first.bots.length, 5)
+  assert.equal(first.bots[0].name, 'kawa')
+  assert.equal(first.bots[0].workspaceId, 'ws-kawa')
+  assert.equal(first.bots[0].status, 'working')
+  assert.equal(first.bots[0].unread, true)
+  // Renamed bot matched by normalized folder path
+  assert.equal(first.bots.find((b) => b.name === 'Kani')?.workspaceId, 'ws-kani')
+  assert.ok(savedCache, 'bots-cache.json saved')
+  assert.equal(cliCalls.length, 1)
+
+  // Second call uses cache without re-running `orca bot list`.
+  const second = (await worker.request('bots.load', {})) as BotsData
+  assert.equal(second.bots.length, 5)
+  assert.equal(cliCalls.length, 1, 'second call reused cached bot list')
+
+  // force: true re-reads `orca bot list`.
+  await worker.request('bots.load', { force: true })
+  assert.equal(cliCalls.length, 2, 'force re-reads bot list')
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+
+  // A new worker instance loads straight from bots-cache.json without invoking the CLI.
+  worker = await mountWorker(main, { host })
+  const warm = (await worker.request('bots.load', {})) as BotsData
+  assert.equal(warm.bots.length, 5)
+  assert.equal(cliCalls.length, 2, 'fresh worker served from bots-cache.json')
+  await worker.deactivate()
+})
+
+test('bots.load survives workspace.list failure and records it in sources', async () => {
+  main.setCliRunnerForTests(botsFixtureCli([]))
+  main.setAvatarReaderForTests(botsFixtureAvatarReader())
+  const host = mockHost({
+    results: {
+      'workspace.list': () => {
+        throw hostError('capability_denied', 'workspace:read not granted')
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const res = (await worker.request('bots.load', {})) as BotsData
+  assert.equal(res.bots.length, 5, 'bots still load when workspace.list fails')
+  assert.equal(res.bots[0].workspaceId, null)
+  assert.ok(res.sources.some((s) => s.id === 'workspaces' && !s.ok && /workspace:read/.test(s.error ?? '')))
+  await worker.deactivate()
+})
+
+test('bots.chats returns open chats on demand via read-only CLI', async () => {
+  const cliCalls: string[][] = []
+  main.setCliRunnerForTests(botsFixtureCli(cliCalls))
+  main.setAvatarReaderForTests(botsFixtureAvatarReader())
+  const worker = await mountWorker(main)
+  const res = (await worker.request('bots.chats', { bot: 'kawa' })) as BotChatsData
+  assert.equal(res.bot, 'kawa')
+  assert.deepEqual(
+    res.chats.map((c) => c.id),
+    ['chat-kawa-home', 'chat-kawa-sub']
+  )
+  assert.deepEqual(cliCalls, [['bot', 'chats', '--bot', 'kawa', '--json']])
+  await worker.deactivate()
+})
+
+test('bots.open opens workspace directly, re-resolves workspaceId, falls back to Home chat, and opens explicit chatId', async () => {
+  const cliCalls: string[][] = []
+  const actionCalls: string[][] = []
+  main.setCliRunnerForTests(botsFixtureCli(cliCalls))
+  main.setActionRunnerForTests(async (args) => {
+    actionCalls.push([...args])
+    return { ok: true }
+  })
+  main.setAvatarReaderForTests(botsFixtureAvatarReader())
+
+  // 1. Direct workspaceId -> workspace.open
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: fixtureWorkspaces, truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const r1 = (await worker.request('bots.open', { bot: 'kawa', workspaceId: 'ws-kawa' })) as BotOpenResult
+  assert.deepEqual(r1, { opened: true, via: 'workspace' })
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'ws-kawa' }])
+  assert.deepEqual(actionCalls, [])
+
+  // 2. Missing workspaceId -> re-resolves from workspace.list -> workspace.open
+  const r2 = (await worker.request('bots.open', { bot: 'Kani' })) as BotOpenResult
+  assert.deepEqual(r2, { opened: true, via: 'workspace' })
+  assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-kani' })
+
+  // 3. Explicit chatId -> runs `bot chats open <id> --bot <name> --focus --json` via action runner
+  const r3 = (await worker.request('bots.open', { bot: 'kawa', chatId: 'chat-kawa-sub' })) as BotOpenResult
+  assert.deepEqual(r3, { opened: true, via: 'chat' })
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-kawa-sub', '--bot', 'kawa', '--focus', '--json'])
+  await worker.deactivate()
+
+  // 4. Fallback when workspace.open fails -> finds Home chat via `bot chats` and opens via action runner
+  const failingHost = mockHost({
+    results: {
+      'workspace.open': () => {
+        throw hostError('action_failed', 'window unavailable')
+      }
+    }
+  })
+  const worker2 = await mountWorker(main, { host: failingHost })
+  const r4 = (await worker2.request('bots.open', { bot: 'kawa', workspaceId: 'ws-kawa' })) as BotOpenResult
+  assert.deepEqual(r4, { opened: true, via: 'chat' })
+  assert.deepEqual(cliCalls.at(-1), ['bot', 'chats', '--bot', 'kawa', '--json'])
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-kawa-home', '--bot', 'kawa', '--focus', '--json'])
+  await worker2.deactivate()
 })

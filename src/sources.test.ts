@@ -12,7 +12,8 @@ test('only list/show commands may run', () => {
     ['automations', 'run', '--id', 'a'],
     ['automations', 'remove', '--id', 'a'],
     ['orchestration', 'task-update', '--note', 'x'],
-    ['bot', 'reply']
+    ['bot', 'reply'],
+    ['bot', 'chats', 'open', 'chat-1', '--bot', 'kawa', '--focus', '--json']
   ]) {
     assert.throws(() => assertReadOnly(bad), /read-only/)
   }

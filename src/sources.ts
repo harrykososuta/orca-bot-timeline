@@ -19,10 +19,14 @@ export const READ_ONLY_COMMANDS: readonly string[] = [
 ]
 
 export function assertReadOnly(args: readonly string[]): void {
-  const words = args.filter((a) => !a.startsWith('-'))
+  const leading: string[] = []
+  for (const a of args) {
+    if (a.startsWith('-')) break
+    leading.push(a)
+  }
   const ok = READ_ONLY_COMMANDS.some((cmd) => {
     const parts = cmd.split(' ')
-    return parts.every((p, i) => words[i] === p)
+    return leading.length === parts.length && parts.every((p, i) => leading[i] === p)
   })
   if (!ok) throw new Error(`read-only plugin refused: orca ${args.join(' ')}`)
 }
