@@ -7,12 +7,26 @@ afterEach(() => panel?.unmount())
 
 const FULL = '2026-12-03-video-topics.json'
 
-async function open(options: { files?: Record<string, string>; selected?: string; calls?: (string | null | undefined)[] } = {}) {
+type OpenInput = { bot: string; workspaceId?: string | null; chatId?: string | null; preferHomeChat?: boolean }
+
+async function open(
+  options: {
+    files?: Record<string, string>
+    selected?: string
+    calls?: (string | null | undefined)[]
+    openCalls?: OpenInput[]
+    openHandler?: (input: OpenInput) => { opened: boolean; via: 'workspace' | 'chat'; error?: string }
+  } = {}
+) {
   const host = mockHost({
     requests: {
       'meetings.load': (input: { selected?: string | null }) => {
         options.calls?.push(input?.selected)
         return demoMeetings(input?.selected ?? null, options.files)
+      },
+      'bots.open': (input: OpenInput) => {
+        options.openCalls?.push(input)
+        return options.openHandler ? options.openHandler(input) : { opened: true, via: 'chat' as const }
       }
     }
   })
@@ -150,8 +164,9 @@ test('renamed bots keep their mascots: by bot.json name, by folder name; unknown
 test('a chat: one header per run of a speaker, a bubble per paragraph, notes folded, reply quoted', async () => {
   const p = await open({ selected: SHAPED, files: shapedFiles() })
   const t = tree(p)
-  // Kani's messages a minute apart share one header (one bold name)
-  assert.equal(t.split('"props":{"weight":"semibold"},"children":["Kani"]').length - 1, 1)
+  // Kani's messages a minute apart share one header (one Link in the chat section)
+  const chatPart = t.slice(t.indexOf('会議の会話'))
+  assert.equal(chatPart.split('"type":"Link","props":{"onPress":"[handler]"},"children":["Kani"]').length - 1, 1)
   // 発言: three paragraphs → three bubbles, in spoken words; the メモ is behind メモと出典
   for (const s of ['Kani です。結論から言うと', '根拠は外部検証まであって', 'Mendako さん、見出しに数字を出すなら']) assert.ok(has(p, s), s)
   assert.ok(!has(p, '## 発言') && !has(p, '## メモ'), 'the headings are not shown')
@@ -197,4 +212,69 @@ test('a failed load shows the error in Japanese', async () => {
   panel = await mount(panelModule, { host })
   assert.ok(has(panel, '読み込めませんでした'))
   assert.ok(has(panel, '会議フォルダを読めません'))
+})
+
+test('chat jump buttons in Summary (waiting-owner & decided), MeetingHeader, MeetingCard, and speaker links call bots.open', async () => {
+  // 1. waiting-owner meeting: Summary has warning solid "kawa のチャットで返事する", header has "kawa のチャット", speakers are Links
+  const openCalls: OpenInput[] = []
+  const p = await open({ selected: FULL, openCalls })
+  const replyBtn = p.find({ type: 'Button', text: 'kawa のチャットで返事する' })
+  assert.ok(replyBtn, 'waiting-owner summary button')
+  assert.equal(replyBtn!.props.variant, 'solid')
+  assert.equal(replyBtn!.props.tone, 'warning')
+  assert.equal(replyBtn!.props.icon, 'open-external')
+  await p.press(replyBtn!)
+  assert.deepEqual(openCalls.at(-1), { bot: 'kawa', chatId: null, preferHomeChat: true })
+
+  // Header button
+  await p.press({ type: 'Button', text: 'kawa のチャット' })
+  assert.deepEqual(openCalls.at(-1), { bot: 'kawa', chatId: null, preferHomeChat: true })
+
+  // Participant Link in header & speaker Link in chat
+  const ttsLinks = p.findAll({ type: 'Link', text: 'TTS check' })
+  assert.ok(ttsLinks.length >= 2, 'participant link and chat speaker link')
+  await p.press(ttsLinks[0])
+  assert.deepEqual(openCalls.at(-1), { bot: 'TTS check', chatId: null, preferHomeChat: true })
+  await p.press(ttsLinks[ttsLinks.length - 1])
+  assert.deepEqual(openCalls.at(-1), { bot: 'TTS check', chatId: null, preferHomeChat: true })
+  await p.unmount()
+
+  // 2. decided meeting: Summary has accent solid "kawa のチャットを開く", owner speaker is NOT a Link
+  const decidedCalls: OpenInput[] = []
+  const p2 = await open({ selected: '2026-11-27-video-topics.json', openCalls: decidedCalls })
+  const openBtn = p2.find({ type: 'Button', text: 'kawa のチャットを開く' })
+  assert.ok(openBtn, 'decided summary button')
+  assert.equal(openBtn!.props.variant, 'solid')
+  assert.equal(openBtn!.props.tone, 'accent')
+  assert.equal(openBtn!.props.icon, 'open-external')
+  await p2.press(openBtn!)
+  assert.deepEqual(decidedCalls.at(-1), { bot: 'kawa', chatId: null, preferHomeChat: true })
+  assert.equal(p2.find({ type: 'Link', text: 'オーナー' }), null, 'owner is not a bot link')
+  await p2.unmount()
+
+  // 3. Meeting list card IconButton jumps directly (passing chatId when present in JSON)
+  const listCalls: OpenInput[] = []
+  const files = meetingFiles()
+  const fullObj = JSON.parse(files[FULL])
+  fullObj.chatId = 'chat-meeting-kawa'
+  files[FULL] = JSON.stringify(fullObj)
+  const p3 = await open({ files, openCalls: listCalls })
+  const cardChatBtns = p3.findAll({ type: 'IconButton', label: 'kawa のチャットを開く' })
+  assert.equal(cardChatBtns.length, 3)
+  await p3.press(cardChatBtns[1]) // FULL is second newest (2026-12-03)
+  assert.deepEqual(listCalls.at(-1), { bot: 'kawa', chatId: 'chat-meeting-kawa', preferHomeChat: false })
+  assert.deepEqual(p3.errors, [])
+})
+
+test('failed bots.open shows a warning callout that can be dismissed', async () => {
+  const p = await open({
+    selected: FULL,
+    openHandler: () => ({ opened: false, via: 'chat', error: 'チャットが見つかりません' })
+  })
+  await p.press({ type: 'Button', text: 'kawa のチャットで返事する' })
+  assert.ok(has(p, 'チャットを開けませんでした'))
+  assert.ok(has(p, 'チャットが見つかりません'))
+  await p.press({ type: 'Button', text: '閉じる' })
+  assert.ok(!has(p, 'チャットを開けませんでした'))
+  assert.deepEqual(p.errors, [])
 })

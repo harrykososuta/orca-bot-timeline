@@ -69,12 +69,52 @@ const MAX_MEETING_REFRESH_SECONDS = 15
 const data = atom<MeetingsData | null>(null)
 const loading = atom(false)
 const loadError = atom<string | null>(null)
+const openingTarget = atom<string | null>(null)
+const openError = atom<string | null>(null)
 const selected = atom('selectedMeeting', '', { persist: 'plugin' })
 const topicFilter = atom('meetingTopic', ALL_TOPICS)
 /** Messages whose notes (or whole old-style report) are open, by `<file>#<index>`. */
 const expanded = atom<Record<string, boolean>>({})
 
 let generation = 0
+
+function formatErr(err: unknown): string {
+  const e = err as { code?: string; message?: string }
+  return `${e?.code ? `[${e.code}] ` : ''}${e?.message ?? String(err)}`
+}
+
+function openKey(bot: string, chatId?: string): string {
+  return `${bot.trim()}:${chatId?.trim() ?? ''}`
+}
+
+function chairName(chair: string | undefined): string {
+  const c = chair?.trim()
+  return c && c !== '—' ? c : 'kawa'
+}
+
+export async function openChat(bot: string, chatId?: string): Promise<void> {
+  const name = bot.trim()
+  if (!name) return
+  const cid = chatId?.trim() || undefined
+  const key = openKey(name, cid)
+  if (read(openingTarget) === key) return
+  set(openingTarget, key)
+  set(openError, null)
+  try {
+    const res = await plugin.request(
+      'bots.open',
+      { bot: name, chatId: cid ?? null, preferHomeChat: !cid },
+      { timeoutMs: 30_000 }
+    )
+    if (!res.opened) {
+      set(openError, `${name} のチャットを開けませんでした：${res.error ?? '不明なエラー'}`)
+    }
+  } catch (err) {
+    set(openError, `${name} のチャットを開けませんでした：${formatErr(err)}`)
+  } finally {
+    if (read(openingTarget) === key) set(openingTarget, null)
+  }
+}
 
 export async function refresh(): Promise<void> {
   const mine = ++generation
@@ -96,6 +136,7 @@ export async function refresh(): Promise<void> {
 function open(file: string): void {
   set(selected, file)
   set(topicFilter, ALL_TOPICS)
+  set(openError, null)
   void refresh()
 }
 
@@ -167,12 +208,17 @@ function Mascot({ name, size }: { name: string; size?: number }) {
 }
 
 function Speaker({ name, role }: { name: string; role?: string }) {
+  const isBot = actorRole(name) === 'bot'
   return (
     <Row gap="xs" align="center">
       <Mascot name={name} />
-      <Text size="sm" weight="semibold" muted={actorRole(name) === 'unknown'}>
-        {name}
-      </Text>
+      {isBot ? (
+        <Link onPress={() => openChat(name)}>{name}</Link>
+      ) : (
+        <Text size="sm" weight="semibold" muted={actorRole(name) === 'unknown'}>
+          {name}
+        </Text>
+      )}
       {role ? (
         <Text size="xs" muted>
           {role}
@@ -186,6 +232,8 @@ function Speaker({ name, role }: { name: string; role?: string }) {
 
 function MeetingCard({ m }: { m: MeetingSummary }) {
   const waiting = m.status === 'waiting-owner'
+  const chair = chairName(m.chair)
+  const opening = read(openingTarget) === openKey(chair, m.chatId)
   return (
     <Box border={waiting ? 'warning' : true} radius="md" padding="sm" gap="xs" background={waiting ? 'warning' : 'card'}>
       <Row justify="between" align="start" gap="xs">
@@ -201,7 +249,18 @@ function MeetingCard({ m }: { m: MeetingSummary }) {
             </Text>
           </Row>
         </Stack>
-        <IconButton icon="next" label={`「${m.title}」を開く`} onPress={() => open(m.file)} />
+        <Row gap="xs" align="center">
+          <IconButton
+            icon="open-external"
+            label={`${chair} のチャットを開く`}
+            tooltip={`${chair} のチャットを開く`}
+            variant="ghost"
+            size="xs"
+            disabled={opening}
+            onPress={() => openChat(chair, m.chatId)}
+          />
+          <IconButton icon="next" label={`「${m.title}」を開く`} onPress={() => open(m.file)} />
+        </Row>
       </Row>
       <Row gap="sm" wrap align="center">
         {m.participants.map((p) => (
@@ -261,9 +320,22 @@ function MeetingList({ d }: { d: MeetingsData }) {
 // ---------- one meeting ----------
 
 function MeetingHeader({ m }: { m: Meeting }) {
+  const chair = chairName(m.chair)
+  const opening = read(openingTarget) === openKey(chair, m.chatId)
   return (
     <Box border radius="md" padding="sm" gap="xs" background="card">
-      <Heading level={3}>{m.title}</Heading>
+      <Row justify="between" align="start" gap="xs" wrap>
+        <Heading level={3}>{m.title}</Heading>
+        <Button
+          variant="outline"
+          size="xs"
+          icon="open-external"
+          disabled={opening}
+          onPress={() => openChat(chair, m.chatId)}
+        >
+          {`${chair} のチャット`}
+        </Button>
+      </Row>
       <Row gap="xs" wrap align="center">
         <StatusBadge status={m.status} />
         <Text size="xs" muted>
@@ -346,11 +418,13 @@ function DecisionDetails({ m, d }: { m: Meeting; d: Decision }) {
 function Summary({ m }: { m: Meeting }) {
   const d = m.decision
   const why = conclusion(m)
-  if (!d && !why && m.status !== 'waiting-owner') return null
+  if (!d && !why && m.status !== 'waiting-owner' && m.status !== 'decided' && m.status !== 'dropped') return null
   const sentence = d ? chosenSentence(m) : ''
   const steps = d?.steps.length ? d.steps : []
   const outline = d && !steps.length ? d.outline.trim() : ''
   const waiting = m.status === 'waiting-owner'
+  const chair = chairName(m.chair)
+  const opening = read(openingTarget) === openKey(chair, m.chatId)
   return (
     <Box border={waiting ? 'warning' : m.status === 'decided' ? 'success' : 'accent'} radius="md" padding="sm" gap="sm" background="card">
       <Row gap="xs" align="center" wrap>
@@ -377,6 +451,18 @@ function Summary({ m }: { m: Meeting }) {
           <Text size="sm">この会議はオーナーの判断待ちです。</Text>
         </Callout>
       ) : null}
+      <Row gap="xs" align="center" wrap>
+        <Button
+          variant="solid"
+          tone={waiting ? 'warning' : 'accent'}
+          size="sm"
+          icon="open-external"
+          disabled={opening}
+          onPress={() => openChat(chair, m.chatId)}
+        >
+          {waiting ? `${chair} のチャットで返事する` : `${chair} のチャットを開く`}
+        </Button>
+      </Row>
       {steps.length || outline || why || d?.disagreements.length || d?.rejected.length ? (
         <Collapsible title="結論の詳細（構成案・理由・意見が分かれた点）" description="クリックで開く">
           <Stack gap="sm">
@@ -544,7 +630,11 @@ function MessageGroup({ m, speaker, entries }: { m: Meeting; speaker: string; en
               <Row gap="xs" align="center" wrap>
                 {i === 0 ? (
                   <>
-                    <Text weight="semibold">{speaker}</Text>
+                    {actorRole(speaker) === 'bot' ? (
+                      <Link onPress={() => openChat(speaker)}>{speaker}</Link>
+                    ) : (
+                      <Text weight="semibold">{speaker}</Text>
+                    )}
                     {role ? (
                       <Text size="xs" muted>
                         {role}
@@ -635,7 +725,7 @@ function MeetingView({ m }: { m: Meeting }) {
 
 function Sources({ d }: { d: MeetingsData }) {
   return (
-    <Collapsible title="データの取得元" description="読むだけ。会議の記録は変更しません">
+    <Collapsible title="データの取得元" description="記録ファイルは読み取り専用（チャット遷移ボタンのみ Orca 画面を切替）">
       <Stack gap="xs">
         <List label="取得元">
           {d.sources.map((s) => (
@@ -659,6 +749,7 @@ export default function Panel() {
   const d = read(data)
   const busy = read(loading)
   const err = read(loadError)
+  const actionErr = read(openError)
   const file = read(selected)
 
   const header = (
@@ -700,6 +791,18 @@ export default function Panel() {
       {err ? (
         <Callout tone="danger" title="更新に失敗しました（前回の内容を表示中）" icon="error">
           <Text size="sm">{err}</Text>
+        </Callout>
+      ) : null}
+      {actionErr ? (
+        <Callout tone="warning" title="チャットを開けませんでした" icon="warning">
+          <Stack gap="xs">
+            <Text size="sm">{actionErr}</Text>
+            <Row>
+              <Button size="xs" variant="outline" onPress={() => set(openError, null)}>
+                閉じる
+              </Button>
+            </Row>
+          </Stack>
         </Callout>
       ) : null}
       {file ? (

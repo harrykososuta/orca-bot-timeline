@@ -1,5 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import { demoTimeline } from './demo'
+import { KAWA_CHAT, TTS_CHAT } from './fixtures'
 import { actorIcon } from './icons'
 import type { TimelineData } from './model'
 import * as panelModule from './panel'
@@ -10,14 +11,26 @@ demoTimeline().then((d) => (demoData = d))
 afterEach(() => panel?.unmount())
 
 type Load = { force?: boolean; peek?: boolean; days?: number }
+type OpenInput = { bot: string; workspaceId?: string | null; chatId?: string | null; preferHomeChat?: boolean }
 
-async function open(loads: Load[] = [], answer?: (input: Load) => TimelineData) {
+async function open(
+  loads: Load[] = [],
+  answer?: (input: Load) => TimelineData,
+  openOptions?: {
+    calls?: OpenInput[]
+    handler?: (input: OpenInput) => { opened: boolean; via: 'workspace' | 'chat'; error?: string }
+  }
+) {
   const data = await demoTimeline()
   const host = mockHost({
     requests: {
       'timeline.load': (input: Load) => {
         loads.push(input ?? {})
         return answer ? answer(input ?? {}) : data
+      },
+      'bots.open': (input: OpenInput) => {
+        openOptions?.calls?.push(input)
+        return openOptions?.handler ? openOptions.handler(input) : { opened: true, via: 'chat' as const }
       }
     }
   })
@@ -149,4 +162,47 @@ test('もっと見る asks for 30 days, then everything', async () => {
   await p.press({ text: /もっと見る/ })
   assert.equal(loads.at(-1)?.days, 0)
   assert.ok(!has(p, 'もっと見る'))
+})
+
+test('chat jump buttons in needsYou, ThreadView, and Actor links call bots.open with chatId', async () => {
+  const openCalls: OpenInput[] = []
+  const p = await open([], undefined, { calls: openCalls })
+
+  // 1. needsYou item button opens kawa with item's chatId
+  const needsBtn = p.find({ type: 'Button', text: 'kawa を開く' })
+  assert.ok(needsBtn, 'needsYou open button')
+  assert.equal(needsBtn!.props.tone, 'warning')
+  assert.equal(needsBtn!.props.icon, 'open-external')
+  await p.press(needsBtn!)
+  assert.deepEqual(openCalls.at(-1), { bot: 'kawa', chatId: KAWA_CHAT, preferHomeChat: false })
+
+  // 2. ThreadView button opens target bot with chatId (e.g. TTS check)
+  const ttsThreadBtn = p.find({ type: 'Button', text: 'TTS check のチャットを開く' })
+  assert.ok(ttsThreadBtn, 'thread open button for TTS check')
+  await p.press(ttsThreadBtn!)
+  assert.deepEqual(openCalls.at(-1), { bot: 'TTS check', chatId: TTS_CHAT, preferHomeChat: false })
+
+  // 3. Actor Link for from/to bot opens that bot's chat; non-bot actors are not Links
+  const ttsLinks = p.findAll({ type: 'Link', text: 'TTS check' })
+  assert.ok(ttsLinks.length >= 1)
+  await p.press(ttsLinks[0])
+  assert.deepEqual(openCalls.at(-1), { bot: 'TTS check', chatId: TTS_CHAT, preferHomeChat: false })
+
+  assert.equal(p.find({ type: 'Link', text: 'worker' }), null, 'worker is not a link')
+  assert.equal(p.find({ type: 'Link', text: '自動化' }), null, 'automation is not a link')
+  assert.equal(p.find({ type: 'Link', text: 'オーナー' }), null, 'owner is not a link')
+  assert.equal(p.find({ type: 'Link', text: 'コーディネーター' }), null, 'coordinator is not a link')
+  assert.deepEqual(p.errors, [])
+})
+
+test('failed bots.open shows a warning callout that can be dismissed', async () => {
+  const p = await open([], undefined, {
+    handler: () => ({ opened: false, via: 'chat', error: 'ワークスペースが開けません' })
+  })
+  await p.press({ type: 'Button', text: 'kawa を開く' })
+  assert.ok(has(p, 'チャットを開けませんでした'))
+  assert.ok(has(p, 'ワークスペースが開けません'))
+  await p.press({ type: 'Button', text: '閉じる' })
+  assert.ok(!has(p, 'チャットを開けませんでした'))
+  assert.deepEqual(p.errors, [])
 })

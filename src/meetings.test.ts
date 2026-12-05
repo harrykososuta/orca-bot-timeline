@@ -241,3 +241,30 @@ test('a reply in 発言 / メモ form splits; anything else stays whole', () => 
   assert.equal(m.entries[0].detail, '詳細')
   assert.equal(m.entries[1].detail, 'd')
 })
+
+test('Meeting and MeetingSummary carry chair (with fallbacks) and optional chatId / chairChatId', () => {
+  const { summarize } = meetingsModule
+  const withChairChat = parsed({ ...FULL_MEETING, chatId: 'chat-meeting-1' })
+  assert.equal(withChairChat.chatId, 'chat-meeting-1')
+  const s1 = summarize(withChairChat)
+  assert.equal(s1.chair, 'kawa')
+  assert.equal(s1.chatId, 'chat-meeting-1')
+
+  const fromRole = parsed({
+    id: 'm2',
+    participants: [
+      { bot: 'Mendako', role: '構成' },
+      { bot: 'Kani', role: '議長' }
+    ],
+    chairChatId: 'chat-kani-9'
+  })
+  assert.equal(fromRole.chatId, 'chat-kani-9')
+  const s2 = summarize(fromRole)
+  assert.equal(s2.chair, 'Kani')
+  assert.equal(s2.chatId, 'chat-kani-9')
+
+  const noChair = parsed({ id: 'm3', title: '議長なし' })
+  const s3 = summarize(noChair)
+  assert.equal(s3.chair, 'kawa')
+  assert.equal(s3.chatId, undefined)
+})

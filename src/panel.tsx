@@ -15,6 +15,7 @@ import {
   IconButton,
   Image,
   Input,
+  Link,
   List,
   ListItem,
   Markdown,
@@ -37,9 +38,11 @@ import {
   ALL,
   filterThreads,
   groupByDay,
+  isBotActor,
   KIND_LABEL,
   KIND_ORDER,
   needsAttention,
+  threadChatTarget,
   timeLabel,
   type Entry,
   type ItemRef,
@@ -61,6 +64,8 @@ const POLL_MS = 2_000
 const data = atom<TimelineData | null>(null)
 const loading = atom(false)
 const loadError = atom<string | null>(null)
+const openingTarget = atom<string | null>(null)
+const openError = atom<string | null>(null)
 const shown = atom(PAGE)
 const days = atom(PERIODS[0])
 const query = atom('query', '')
@@ -72,6 +77,39 @@ const hideSkipped = atom('hideSkipped', true, { persist: 'plugin' })
 let generation = 0
 let inFlight = false
 let askAgain = false
+
+function formatErr(err: unknown): string {
+  const e = err as { code?: string; message?: string }
+  return `${e?.code ? `[${e.code}] ` : ''}${e?.message ?? String(err)}`
+}
+
+function openKey(bot: string, chatId?: string): string {
+  return `${bot.trim()}:${chatId?.trim() ?? ''}`
+}
+
+export async function openChat(bot: string, chatId?: string): Promise<void> {
+  const name = bot.trim()
+  if (!name) return
+  const cid = chatId?.trim() || undefined
+  const key = openKey(name, cid)
+  if (read(openingTarget) === key) return
+  set(openingTarget, key)
+  set(openError, null)
+  try {
+    const res = await plugin.request(
+      'bots.open',
+      { bot: name, chatId: cid ?? null, preferHomeChat: !cid },
+      { timeoutMs: 30_000 }
+    )
+    if (!res.opened) {
+      set(openError, `${name} のチャットを開けませんでした：${res.error ?? '不明なエラー'}`)
+    }
+  } catch (err) {
+    set(openError, `${name} のチャットを開けませんでした：${formatErr(err)}`)
+  } finally {
+    if (read(openingTarget) === key) set(openingTarget, null)
+  }
+}
 
 /** Asks the worker for its answer. `force` re-reads now; `peek` only collects what landed. */
 export async function refresh(force = false, peek = false): Promise<void> {
@@ -204,17 +242,22 @@ function Icon({ src, size = 18 }: { src: string; size?: number }) {
   )
 }
 
-function Actor({ name }: { name: string }) {
+function Actor({ name, chatId }: { name: string; chatId?: string }) {
   const role = actorRole(name)
+  const clickable = isBotActor(name)
   // A bot's Orca mascot (from its bot.json) when we have one, else the coloured initial.
   const d = read(data)
   const src = actorIcon(name, d?.avatars, d?.avatarAliases)
   return (
     <Row gap="xs" align="center">
       <Icon src={src} size={src.startsWith('assets/mascots/') ? 20 : 18} />
-      <Text size="xs" weight={role === 'bot' ? 'semibold' : 'medium'} muted={role === 'unknown'}>
-        {name}
-      </Text>
+      {clickable ? (
+        <Link onPress={() => openChat(name, chatId)}>{name}</Link>
+      ) : (
+        <Text size="xs" weight={role === 'bot' ? 'semibold' : 'medium'} muted={role === 'unknown'}>
+          {name}
+        </Text>
+      )}
     </Row>
   )
 }
@@ -236,11 +279,11 @@ function EntryView({ entry, day }: { entry: Entry; day: string }) {
         </Text>
       </Row>
       <Row gap="xs" wrap align="center">
-        <Actor name={entry.from} />
+        <Actor name={entry.from} chatId={entry.fromChatId} />
         <Text size="xs" muted>
           →
         </Text>
-        <Actor name={entry.to} />
+        <Actor name={entry.to} chatId={entry.toChatId} />
       </Row>
       <Text weight="semibold">{entry.subject}</Text>
       {entry.preview ? (
@@ -262,9 +305,26 @@ function ThreadView({ thread, day }: { thread: Thread; day: string }) {
   const tone = threadTone(thread)
   // Waiting and failed/blocked threads keep their colour as the card's border and a tint.
   const alert = tone === 'danger' || tone === 'warning'
+  const target = threadChatTarget(thread)
+  const opening = target ? read(openingTarget) === openKey(target.bot, target.chatId) : false
   return (
     <Box key={thread.id} border={tone ?? true} radius="md" padding="sm" gap="sm" background={alert ? tone : 'card'}>
-      {thread.item ? <ItemLine item={thread.item} /> : null}
+      {thread.item || target ? (
+        <Row justify={thread.item ? 'between' : 'end'} align="center" gap="xs" wrap>
+          {thread.item ? <ItemLine item={thread.item} /> : null}
+          {target ? (
+            <Button
+              variant="outline"
+              size="xs"
+              icon="open-external"
+              disabled={opening}
+              onPress={() => openChat(target.bot, target.chatId)}
+            >
+              {`${target.bot} のチャットを開く`}
+            </Button>
+          ) : null}
+        </Row>
+      ) : null}
       <EntryView entry={root} day={day} />
       {rest.length ? (
         <Stack gap="xs">
@@ -291,11 +351,28 @@ function Summary({ d }: { d: TimelineData }) {
       {d.needsYou.length ? (
         <Callout tone="warning" title="あなたの判断が必要な Item" icon="bell">
           <Stack gap="xs">
-            {d.needsYou.map((i) => (
-              <Text key={i.uid} size="sm">
-                {`#${i.number}（${i.bot}）${i.title}${i.question ? ` ― ${i.question}` : ''}`}
-              </Text>
-            ))}
+            {d.needsYou.map((i) => {
+              const opening = read(openingTarget) === openKey(i.bot, i.chatId)
+              return (
+                <Row key={i.uid} justify="between" align="center" gap="xs" wrap>
+                  <Box grow minWidth={0}>
+                    <Text size="sm">
+                      {`#${i.number}（${i.bot}）${i.title}${i.question ? ` ― ${i.question}` : ''}`}
+                    </Text>
+                  </Box>
+                  <Button
+                    variant="outline"
+                    tone="warning"
+                    size="xs"
+                    icon="open-external"
+                    disabled={opening}
+                    onPress={() => openChat(i.bot, i.chatId)}
+                  >
+                    {`${i.bot} を開く`}
+                  </Button>
+                </Row>
+              )
+            })}
           </Stack>
         </Callout>
       ) : null}
@@ -357,7 +434,7 @@ function Filters({ d }: { d: TimelineData }) {
 
 function Sources({ d }: { d: TimelineData }) {
   return (
-    <Collapsible title="データの取得元" description="読むだけ。送信・変更・実行はしません">
+    <Collapsible title="データの取得元" description="記録は読み取り専用（チャットボタンのみ Orca 画面を切替）">
       <Stack gap="xs">
         <List label="取得元">
           {d.sources.map((s) => (
@@ -399,6 +476,7 @@ function periodLabel(n: number): string {
 export default function Panel() {
   const d = read(data)
   const err = read(loadError)
+  const actionErr = read(openError)
   const updating = !!d?.refreshing
   const busy = read(loading) || updating
 
@@ -459,6 +537,18 @@ export default function Panel() {
       {err ? (
         <Callout tone="danger" title="更新に失敗しました（前回の内容を表示中）" icon="error">
           <Text size="sm">{err}</Text>
+        </Callout>
+      ) : null}
+      {actionErr ? (
+        <Callout tone="warning" title="チャットを開けませんでした" icon="warning">
+          <Stack gap="xs">
+            <Text size="sm">{actionErr}</Text>
+            <Row>
+              <Button size="xs" variant="outline" onPress={() => set(openError, null)}>
+                閉じる
+              </Button>
+            </Row>
+          </Stack>
         </Callout>
       ) : null}
       <Summary d={d} />

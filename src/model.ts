@@ -58,6 +58,14 @@ export interface Entry {
   source: 'message' | 'task' | 'automation'
   /** Raw message type, task status or run status, for the full view. */
   rawType: string
+  /** Chat session id for the sender when it is a bot chat. */
+  fromChatId?: string
+  /** Chat session id for the recipient when it is a bot chat. */
+  toChatId?: string
+  /** Primary bot to open when jumping from this entry. */
+  chatBot?: string
+  /** Primary chat session id to focus when jumping from this entry. */
+  chatId?: string
 }
 
 export interface ItemRef {
@@ -68,6 +76,7 @@ export interface ItemRef {
   status: string
   statusLabel: string
   question?: string
+  chatId?: string
 }
 
 export interface Thread {
@@ -251,6 +260,19 @@ function sessionId(handle: string): string | null {
   return m ? m[1].toLowerCase() : null
 }
 
+function rawSessionId(handle: string): string | undefined {
+  const m = /^orca_session_id:(.+)$/i.exec(handle.trim())
+  return m ? m[1].trim() || undefined : undefined
+}
+
+/** True when `name` refers to a real bot we can jump to (not owner, worker, automation, placeholder). */
+export function isBotActor(name: string): boolean {
+  const n = name.trim()
+  if (!n || n === '—' || n === OWNER || n === WORKER || n === AUTOMATION || n === COORDINATOR || n === '不明') return false
+  if (n.startsWith('チャット ')) return false
+  return true
+}
+
 function isWorkerHandle(handle: string): boolean {
   return /^(structworker_|term_)/.test(handle)
 }
@@ -308,6 +330,7 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
       if (!it.uid) continue
       const status = str(it.status)
       const bot = it.owner?.name || botKey
+      const chatId = str(it.chat?.id).trim() || undefined
       itemByUid.set(it.uid, {
         uid: it.uid,
         number: typeof it.number === 'number' ? it.number : 0,
@@ -315,7 +338,8 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
         title: str(it.title),
         status,
         statusLabel: ITEM_STATUS_LABEL[status] ?? status,
-        question: itemQuestion(it.question)
+        question: itemQuestion(it.question),
+        ...(chatId ? { chatId } : {})
       })
       if (it.chat?.id && !botByChat.has(it.chat.id.toLowerCase())) botByChat.set(it.chat.id.toLowerCase(), bot)
       for (const link of it.links ?? []) if (link.ref) itemByRef.set(link.ref, it.uid)
@@ -382,10 +406,18 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
     const done = status === 'completed'
     const failed = status === 'failed' || status === 'blocked'
     const cancelled = status === 'cancelled' || status === 'canceled'
+    const from = runOwner.get(str(t.run_id)) ?? COORDINATOR
+    const dispatchId = dispatchByTask.get(t.id!)
+    const uid = (dispatchId && itemByRef.get(dispatchId)) || itemByRef.get(t.id!)
+    const linkedItem = uid ? itemByUid.get(uid) : undefined
+    const itemIsBot = !!linkedItem && isBotActor(linkedItem.bot)
+    const chatBot = itemIsBot ? linkedItem.bot : isBotActor(from) ? from : undefined
+    const chatId = itemIsBot ? linkedItem.chatId : undefined
+    const fromChatId = itemIsBot && from === linkedItem.bot ? linkedItem.chatId : undefined
     entries.push({
       id,
       at: parseTime(t.created_at),
-      from: runOwner.get(str(t.run_id)) ?? COORDINATOR,
+      from,
       to: WORKER,
       kind: 'request',
       subject: str(t.task_title) || str(t.display_name) || '(件名なし)',
@@ -394,10 +426,11 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
       note: failed ? '失敗' : cancelled ? '中止' : done ? undefined : '作業中',
       flags: { working: !done && !failed && !cancelled, failed },
       source: 'task',
-      rawType: `task ${status}`
+      rawType: `task ${status}`,
+      ...(fromChatId ? { fromChatId } : {}),
+      ...(chatBot ? { chatBot } : {}),
+      ...(chatId ? { chatId } : {})
     })
-    const dispatchId = dispatchByTask.get(t.id!)
-    const uid = (dispatchId && itemByRef.get(dispatchId)) || itemByRef.get(t.id!)
     if (uid) itemOfEntry.set(id, uid)
   }
 
@@ -442,12 +475,19 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
         : type === 'worker_done' && isWorkerHandle(fromHandle)
           ? WORKER
           : nameOf(fromHandle, str(botRequest.from) || str(botAnswer.from) || undefined)
+    const to = nameOf(toHandle)
+    const rawFromSid = rawSessionId(fromHandle)
+    const rawToSid = rawSessionId(toHandle)
+    const fromChatId = rawFromSid && (isBotActor(from) || botByChat.has(rawFromSid.toLowerCase())) ? rawFromSid : undefined
+    const toChatId = rawToSid && (isBotActor(to) || botByChat.has(rawToSid.toLowerCase())) ? rawToSid : undefined
+    const chatBot = isBotActor(to) ? to : isBotActor(from) ? from : undefined
+    const chatId = isBotActor(to) ? toChatId : isBotActor(from) ? fromChatId : undefined
     const body = capBody(str(m.body))
     entries.push({
       id: m.id!,
       at: parseTime(m.created_at),
       from,
-      to: nameOf(toHandle),
+      to,
       kind,
       subject: translateSubject(str(m.subject)) || '(件名なし)',
       body,
@@ -455,7 +495,11 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
       note,
       flags,
       source: 'message',
-      rawType: type
+      rawType: type,
+      ...(fromChatId ? { fromChatId } : {}),
+      ...(toChatId ? { toChatId } : {}),
+      ...(chatBot ? { chatBot } : {}),
+      ...(chatId ? { chatId } : {})
     })
     if (type === 'worker_done' && str(p.taskId) && taskById.has(str(p.taskId))) {
       threadOf.set(m.id!, `task:${str(p.taskId)}`)
@@ -478,11 +522,19 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
     if (!messageId || seenMessageIds.has(messageId) || !(str(r.subject) || str(r.body))) continue
     const outcome = str(r.outcome)
     const body = capBody(str(r.body))
+    const to = runOwner.get(str(t.run_id)) ?? COORDINATOR
+    const dispatchId = dispatchByTask.get(t.id!)
+    const uid = (dispatchId && itemByRef.get(dispatchId)) || itemByRef.get(t.id!)
+    const linkedItem = uid ? itemByUid.get(uid) : undefined
+    const itemIsBot = !!linkedItem && isBotActor(linkedItem.bot)
+    const chatBot = itemIsBot ? linkedItem.bot : isBotActor(to) ? to : undefined
+    const chatId = itemIsBot ? linkedItem.chatId : undefined
+    const toChatId = itemIsBot && to === linkedItem.bot ? linkedItem.chatId : undefined
     entries.push({
       id: messageId,
       at: parseTime(t.completed_at) || parseTime(t.created_at),
       from: WORKER,
-      to: runOwner.get(str(t.run_id)) ?? COORDINATOR,
+      to,
       kind: 'report',
       subject: str(r.subject) || '(件名なし)',
       body,
@@ -490,7 +542,10 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
       note: outcome && outcome !== 'succeeded' ? '失敗' : '成功',
       flags: { failed: !!outcome && outcome !== 'succeeded' },
       source: 'task',
-      rawType: 'worker_done'
+      rawType: 'worker_done',
+      ...(toChatId ? { toChatId } : {}),
+      ...(chatBot ? { chatBot } : {}),
+      ...(chatId ? { chatId } : {})
     })
     threadOf.set(messageId, `task:${t.id}`)
   }
@@ -533,6 +588,8 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
     }
     const body = capBody(text)
     const trigger = r.trigger === 'scheduled' ? '予定どおり' : r.trigger === 'manual' ? '手動' : str(r.trigger)
+    const runChatId = str(r.chatSessionId).trim() || undefined
+    const targetIsBot = isBotActor(target)
     entries.push({
       id: `auto:${r.id}`,
       at: (r.startedAt ?? 0) || (r.createdAt ?? 0) || (r.scheduledFor ?? 0),
@@ -545,7 +602,10 @@ export function buildTimeline(raw: RawInput): Omit<TimelineData, 'sources' | 'fe
       note,
       flags,
       source: 'automation',
-      rawType: status
+      rawType: status,
+      ...(targetIsBot && runChatId ? { toChatId: runChatId } : {}),
+      ...(targetIsBot ? { chatBot: target } : {}),
+      ...(runChatId ? { chatId: runChatId } : {})
     })
   }
 
@@ -631,6 +691,25 @@ export interface Filter {
 }
 
 export const ALL = 'all'
+
+/** Primary bot + optional chatId to jump to for a thread; null when no real bot is involved. */
+export function threadChatTarget(thread: Thread): { bot: string; chatId?: string } | null {
+  if (thread.item && isBotActor(thread.item.bot)) {
+    return thread.item.chatId ? { bot: thread.item.bot, chatId: thread.item.chatId } : { bot: thread.item.bot }
+  }
+  for (const e of thread.entries) {
+    if (e.chatBot && isBotActor(e.chatBot)) {
+      return e.chatId ? { bot: e.chatBot, chatId: e.chatId } : { bot: e.chatBot }
+    }
+    if (isBotActor(e.to)) {
+      return e.toChatId ? { bot: e.to, chatId: e.toChatId } : { bot: e.to }
+    }
+    if (isBotActor(e.from)) {
+      return e.fromChatId ? { bot: e.from, chatId: e.fromChatId } : { bot: e.from }
+    }
+  }
+  return null
+}
 
 export function needsAttention(t: Thread): boolean {
   return t.waiting || t.working || t.failed || t.blocker || t.item?.status === 'needs_you'

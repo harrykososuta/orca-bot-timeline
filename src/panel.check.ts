@@ -5,9 +5,11 @@
 import { defineCheck, hostError } from 'orca/testing'
 import { demoTimeline } from './demo'
 
+const openOk = () => ({ opened: true, via: 'chat' as const })
+
 export default defineCheck({
   timeline: {
-    requests: { 'timeline.load': () => demoTimeline() }
+    requests: { 'timeline.load': () => demoTimeline(), 'bots.open': openOk }
   },
   // Only the cards with an answer inside: request → reply / completion report in one block.
   chains: {
@@ -15,19 +17,22 @@ export default defineCheck({
       'timeline.load': async () => {
         const d = await demoTimeline()
         return { ...d, needsYou: [], threads: d.threads.filter((t) => t.entries.length > 1) }
-      }
+      },
+      'bots.open': openOk
     }
   },
   // bot.json unreadable or naming a mascot this build has no picture for: initial badges.
   noMascots: {
     requests: {
-      'timeline.load': async () => ({ ...(await demoTimeline()), avatars: { kawa: { mascot: 'Z9', color: '#f8cfa8' } } })
+      'timeline.load': async () => ({ ...(await demoTimeline()), avatars: { kawa: { mascot: 'Z9', color: '#f8cfa8' } } }),
+      'bots.open': openOk
     }
   },
   // The last timeline shown at once while the worker re-reads in the background.
   updating: {
     requests: {
-      'timeline.load': async () => ({ ...(await demoTimeline()), refreshing: true, pending: ['Items', 'Run のタスク'], days: 7, olderCount: 12 })
+      'timeline.load': async () => ({ ...(await demoTimeline()), refreshing: true, pending: ['Items', 'Run のタスク'], days: 7, olderCount: 12 }),
+      'bots.open': openOk
     }
   },
   // The very first open, nothing saved yet: a skeleton and what is being read.

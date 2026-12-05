@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { fixture, fixtureCli } from './fixtures'
+import { fixture, fixtureCli, KAWA_CHAT, TOPIC_CHAT, TTS_CHAT } from './fixtures'
 import {
   ALL,
   buildTimeline,
@@ -9,6 +9,7 @@ import {
   groupByDay,
   parseTime,
   preview,
+  threadChatTarget,
   type Filter,
   type RawInput,
   type Thread
@@ -192,4 +193,49 @@ test('Orca item notices are shown in Japanese', async () => {
   assert.equal(translateSubject('TTS 未作成チェック'), 'TTS 未作成チェック')
   const t = thread((await built()).threads, 'msg_owner_done')
   assert.equal(t.entries[0].subject, 'オーナーが 完了にしました（Item 9）')
+})
+
+test('entries and items keep chatIds, and threadChatTarget picks the best bot destination', async () => {
+  const b = await built()
+  // needsYou item carries its chatId
+  assert.equal(b.needsYou[0].chatId, KAWA_CHAT)
+
+  // Message between two bots keeps both fromChatId and toChatId; chatBot prefers `to`
+  const q = thread(b.threads, 'msg_question')
+  assert.equal(q.entries[0].fromChatId, KAWA_CHAT)
+  assert.equal(q.entries[0].toChatId, TTS_CHAT)
+  assert.equal(q.entries[0].chatBot, 'TTS check')
+  assert.equal(q.entries[0].chatId, TTS_CHAT)
+  assert.deepEqual(threadChatTarget(q), { bot: 'TTS check', chatId: TTS_CHAT })
+
+  // Reply from TTS check to run_main (kawa): fromChatId is TTS_CHAT, to is kawa (no session id)
+  assert.equal(q.entries[1].fromChatId, TTS_CHAT)
+  assert.equal(q.entries[1].toChatId, undefined)
+  assert.equal(q.entries[1].chatBot, 'kawa')
+
+  // Unanswered question to Topic research
+  const open = thread(b.threads, 'msg_open')
+  assert.deepEqual(threadChatTarget(open), { bot: 'Topic research', chatId: TOPIC_CHAT })
+
+  // Task linked to item #9 uses the item's bot and chatId
+  const ttsTask = thread(b.threads, 'task:task_tts')
+  assert.equal(ttsTask.item?.chatId, KAWA_CHAT)
+  assert.equal(ttsTask.entries[0].chatBot, 'kawa')
+  assert.equal(ttsTask.entries[0].chatId, KAWA_CHAT)
+  assert.deepEqual(threadChatTarget(ttsTask), { bot: 'kawa', chatId: KAWA_CHAT })
+
+  // Task without linked item falls back to run owner bot without chatId
+  const liveTask = thread(b.threads, 'task:task_live')
+  assert.deepEqual(threadChatTarget(liveTask), { bot: 'kawa' })
+
+  // Automation run with bot + chatSessionId
+  const autoA = thread(b.threads, 'auto:run-a')
+  assert.equal(autoA.entries[0].chatBot, 'kawa')
+  assert.equal(autoA.entries[0].chatId, KAWA_CHAT)
+  assert.equal(autoA.entries[0].toChatId, KAWA_CHAT)
+  assert.deepEqual(threadChatTarget(autoA), { bot: 'kawa', chatId: KAWA_CHAT })
+
+  // Automation without bot and task without known owner return null
+  assert.equal(threadChatTarget(thread(b.threads, 'auto:run-c')), null)
+  assert.equal(threadChatTarget(thread(b.threads, 'task:task_img')), null)
 })

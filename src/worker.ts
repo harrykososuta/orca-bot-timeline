@@ -16,10 +16,12 @@ import {
   parseBotsCache,
   parseRawBots,
   pickFallbackChat,
+  type BotChat,
   type BotsCache,
   type BotsData,
   type RawWorkspace
 } from './bots'
+import { resolveBotName } from './icons'
 import { meetingsFolder, meetingsReader } from './meeting-files'
 import { loadMeetings, type MeetingsReader } from './meetings'
 import { buildTimeline, plain, type SourceStatus, type TimelineData } from './model'
@@ -33,6 +35,7 @@ export const DEFAULT_DAYS = 7
 const SNAPSHOT_FILE = 'timeline-cache.json'
 const BOTS_CACHE_FILE = 'bots-cache.json'
 const BOTS_LIST_TTL = 5 * 60_000
+const BOT_CHATS_TTL = 60_000
 
 /** Where the `orca` executable is: the setting, next to this Orca, or on PATH. */
 export function resolveOrcaPath(setting: unknown): string {
@@ -470,13 +473,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
+  const botChatsCache = new Map<string, { chats: BotChat[]; at: number }>()
+  const readBotChatsCached = async (botName: string): Promise<BotChat[]> => {
+    const key = botName.trim().toLowerCase()
+    const hit = botChatsCache.get(key)
+    if (hit && Date.now() - hit.at < BOT_CHATS_TTL) return hit.chats
+    const res = await readOnlyCli(['bot', 'chats', '--bot', botName, '--json'])
+    const chats = parseBotChats(res)
+    botChatsCache.set(key, { chats, at: Date.now() })
+    return chats
+  }
+
   orca.panels.handle('bots.chats', async (input) => {
     const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
     if (!bot) throw new Error('Bot 名が指定されていません')
     const res = await readOnlyCli(['bot', 'chats', '--bot', bot, '--json'])
+    const chats = parseBotChats(res)
+    botChatsCache.set(bot.toLowerCase(), { chats, at: Date.now() })
     return plain({
       bot,
-      chats: parseBotChats(res),
+      chats,
       fetchedAt: Date.now()
     })
   })
@@ -485,65 +501,108 @@ export default function activate(orca: OrcaWorkerApi): void {
     const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
     if (!bot) return { opened: false, via: 'workspace' as const, error: 'Bot 名が指定されていません' }
 
-    const chatId = typeof input?.chatId === 'string' ? input.chatId.trim() : ''
-    if (chatId) {
-      try {
-        await openChatCli(bot, chatId)
-        return { opened: true, via: 'chat' as const }
-      } catch (err) {
-        return { opened: false, via: 'chat' as const, error: err instanceof Error ? err.message : String(err) }
-      }
+    // Resolve renamed bot aliases (e.g. "antigravity" -> "Mendako", "codex-2" -> "Kani").
+    let avatars: BotsData['avatars']
+    let aliases: BotsData['avatarAliases']
+    let folders: Record<string, string> | undefined
+    try {
+      const a = (avatarOverride ?? readAvatars)()
+      avatars = a.avatars
+      aliases = a.aliases
+      folders = a.folders
+    } catch {
+      // proceed with the given name
     }
+    const resolvedBot = resolveBotName(bot, avatars, aliases) ?? bot
 
-    // Bot click: prefer workspace.open (using provided workspaceId, or re-resolving via workspace.list).
-    let workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
-    if (!workspaceId) {
+    const resolveWorkspaceId = async (): Promise<string> => {
+      const given = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+      if (given) return given
       try {
-        let folders: Record<string, string> | undefined
-        try {
-          folders = (avatarOverride ?? readAvatars)().folders
-        } catch {
-          folders = undefined
-        }
         const list = await orca.host.call('workspace.list', { includeStatus: false })
-        const matched = matchWorkspace(bot, folders, (list.workspaces ?? []) as RawWorkspace[])
-        if (matched?.id) workspaceId = matched.id
+        const matched = matchWorkspace(resolvedBot, folders, (list.workspaces ?? []) as RawWorkspace[])
+        return matched?.id ?? ''
       } catch {
-        // fall through to chat fallback
+        return ''
       }
     }
 
-    let workspaceErr: string | null = null
-    if (workspaceId) {
+    const tryOpenWorkspace = async (): Promise<{ ok: boolean; error: string | null }> => {
+      const workspaceId = await resolveWorkspaceId()
+      if (!workspaceId) return { ok: false, error: null }
       try {
         await orca.host.call('workspace.open', { workspaceId })
-        return { opened: true, via: 'workspace' as const }
+        return { ok: true, error: null }
       } catch (err) {
-        workspaceErr = err instanceof Error ? err.message : String(err)
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
     }
 
-    // Fallback: open Home chat (or newest open chat) via `orca bot chats open`.
+    const chatId = typeof input?.chatId === 'string' ? input.chatId.trim() : ''
+    if (chatId) {
+      const ws = await tryOpenWorkspace()
+      try {
+        await openChatCli(resolvedBot, chatId)
+        return { opened: true, via: 'chat' as const }
+      } catch (err) {
+        if (ws.ok) return { opened: true, via: 'workspace' as const }
+        const chatErr = err instanceof Error ? err.message : String(err)
+        return { opened: false, via: 'chat' as const, error: ws.error ? `${ws.error} / ${chatErr}` : chatErr }
+      }
+    }
+
+    if (input?.preferHomeChat) {
+      const ws = await tryOpenWorkspace()
+      try {
+        const chats = await readBotChatsCached(resolvedBot)
+        const home = pickFallbackChat(chats)
+        if (!home) {
+          if (ws.ok) return { opened: true, via: 'workspace' as const }
+          return {
+            opened: false,
+            via: 'chat' as const,
+            error: ws.error
+              ? `${ws.error}（開けるチャットも見つかりませんでした）`
+              : '開けるチャットが見つかりませんでした'
+          }
+        }
+        await openChatCli(resolvedBot, home.id)
+        return { opened: true, via: 'chat' as const }
+      } catch (err) {
+        if (ws.ok) return { opened: true, via: 'workspace' as const }
+        const chatErr = err instanceof Error ? err.message : String(err)
+        return {
+          opened: false,
+          via: 'chat' as const,
+          error: ws.error ? `${ws.error} / ${chatErr}` : chatErr
+        }
+      }
+    }
+
+    // Default (Bots panel): prefer workspace.open, fall back to Home chat when it fails.
+    const ws = await tryOpenWorkspace()
+    if (ws.ok) return { opened: true, via: 'workspace' as const }
+
     try {
-      const chatsRes = await readOnlyCli(['bot', 'chats', '--bot', bot, '--json'])
-      const fallback = pickFallbackChat(parseBotChats(chatsRes))
+      const chats = await readBotChatsCached(resolvedBot)
+      const fallback = pickFallbackChat(chats)
       if (!fallback) {
         return {
           opened: false,
           via: 'chat' as const,
-          error: workspaceErr
-            ? `${workspaceErr}（開けるチャットも見つかりませんでした）`
+          error: ws.error
+            ? `${ws.error}（開けるチャットも見つかりませんでした）`
             : '開けるチャットが見つかりませんでした'
         }
       }
-      await openChatCli(bot, fallback.id)
+      await openChatCli(resolvedBot, fallback.id)
       return { opened: true, via: 'chat' as const }
     } catch (err) {
       const chatErr = err instanceof Error ? err.message : String(err)
       return {
         opened: false,
         via: 'chat' as const,
-        error: workspaceErr ? `${workspaceErr} / ${chatErr}` : chatErr
+        error: ws.error ? `${ws.error} / ${chatErr}` : chatErr
       }
     }
   })

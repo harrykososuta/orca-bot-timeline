@@ -6,22 +6,41 @@ import { demoMeetings, meetingFiles } from './meeting-fixtures'
 
 const FULL = '2026-12-03-video-topics.json'
 const RUNNING = '2026-12-04-video-topics.json'
+const DECIDED = '2026-11-27-video-topics.json'
 
 const answer = (input: { selected?: string | null } | undefined, files?: Record<string, string>) => demoMeetings(input?.selected ?? null, files)
+const openOk = () => ({ opened: true, via: 'chat' as const })
 
 export default defineCheck({
   // The list: newest first, one waiting for the owner, one broken file.
   list: {
-    requests: { 'meetings.load': (input: { selected?: string | null }) => answer(input) }
+    requests: {
+      'meetings.load': (input: { selected?: string | null }) => answer(input),
+      'bots.open': openOk
+    }
   },
   // A whole meeting waiting for the owner: the decision first, then agenda and timeline.
   full: {
     persisted: { plugin: { selectedMeeting: FULL } },
-    requests: { 'meetings.load': (input: { selected?: string | null }) => answer(input) }
+    requests: {
+      'meetings.load': (input: { selected?: string | null }) => answer(input),
+      'bots.open': openOk
+    }
+  },
+  // A meeting already decided by the owner: decision box with accent chair chat button.
+  decided: {
+    persisted: { plugin: { selectedMeeting: DECIDED } },
+    requests: {
+      'meetings.load': (input: { selected?: string | null }) => answer(input),
+      'bots.open': openOk
+    }
   },
   running: {
     persisted: { plugin: { selectedMeeting: RUNNING } },
-    requests: { 'meetings.load': (input: { selected?: string | null }) => answer(input) }
+    requests: {
+      'meetings.load': (input: { selected?: string | null }) => answer(input),
+      'bots.open': openOk
+    }
   },
   // Only a half-written file in the folder.
   broken: {

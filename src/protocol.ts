@@ -20,7 +20,10 @@ declare module 'orca' {
     /** Loads one bot's open chats on demand (`orca bot chats --bot <name> --json`). */
     'bots.chats': { input: { bot: string }; output: BotChatsData }
     /** Opens a bot's workspace, or focuses one of its chats. */
-    'bots.open': { input: { bot: string; workspaceId?: string | null; chatId?: string | null }; output: BotOpenResult }
+    'bots.open': {
+      input: { bot: string; workspaceId?: string | null; chatId?: string | null; preferHomeChat?: boolean }
+      output: BotOpenResult
+    }
   }
   interface PluginPanelEvents {
     /** The worker's memory changed (a source landed, or a re-read started or ended). */

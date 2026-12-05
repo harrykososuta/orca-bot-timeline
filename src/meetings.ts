@@ -71,6 +71,7 @@ export interface Meeting {
   startedAt: number
   updatedAt: number
   chair: string
+  chatId?: string
   participants: Participant[]
   agenda: AgendaTopic[]
   entries: MeetingEntry[]
@@ -93,6 +94,8 @@ export interface MeetingSummary {
   status: MeetingStatus
   startedAt: number
   updatedAt: number
+  chair: string
+  chatId?: string
   participants: Participant[]
   entryCount: number
 }
@@ -249,6 +252,7 @@ export function parseMeeting(file: string, text: string, mtime = 0): Meeting | B
   }
 
   const startedAt = time(o.startedAt) || keyed[0]?.e.at || fileDate(file) || mtime
+  const chatId = (str(o.chatId) || str(o.chairChatId)).trim() || undefined
   return {
     file,
     id: id || file.replace(/\.json$/i, ''),
@@ -257,6 +261,7 @@ export function parseMeeting(file: string, text: string, mtime = 0): Meeting | B
     startedAt,
     updatedAt: time(o.updatedAt) || keyed.at(-1)?.e.at || mtime || startedAt,
     chair,
+    ...(chatId ? { chatId } : {}),
     participants,
     agenda,
     entries: keyed.map((x) => x.e),
@@ -270,6 +275,7 @@ export function isBroken(m: Meeting | BrokenMeeting): m is BrokenMeeting {
 }
 
 export function summarize(m: Meeting): MeetingSummary {
+  const chair = m.chair && m.chair !== '—' ? m.chair : m.participants.find((p) => p.role === '議長')?.bot || 'kawa'
   return {
     file: m.file,
     id: m.id,
@@ -277,6 +283,8 @@ export function summarize(m: Meeting): MeetingSummary {
     status: m.status,
     startedAt: m.startedAt,
     updatedAt: m.updatedAt,
+    chair,
+    ...(m.chatId ? { chatId: m.chatId } : {}),
     participants: m.participants,
     entryCount: m.entries.length
   }
