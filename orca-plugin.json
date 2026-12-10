@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "bot-timeline",
   "name": "Bot タイムライン",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bot の一覧とワンクリック起動、Bot どうしのやり取りや自動化の実行履歴、各 Bot の会議記録をまとめて見られるパネル。",
   "cover": {
     "path": "assets/cover.png",
