@@ -6,6 +6,16 @@ Bot どうしが何を頼み、どう答えたかを、Orca の右サイドバ�
 **読むだけです。** メッセージの送信・返事、Item の変更、自動化の実行は一切しません
 （`src/sources.ts` の `READ_ONLY_COMMANDS` 以外の `orca` コマンドは実行前に拒否します）。
 
+## インストール
+
+Orca のターミナルで次を実行します。権限の一覧が表示されるので、内容を確認して承認してください。
+
+```sh
+orca plugin install harrykososuta/orca-bot-timeline
+```
+
+Orca 1.4.259 以降が必要です。表示されるのは、インストールした人自身の Bot・やり取り・会議記録です。
+
 ## 表示するもの
 
 | 種類 | 元データ | from → to |
@@ -82,3 +92,7 @@ orca plugin dev request . timeline.load --data '{}' --json  # 開いた瞬間に
 ```
 
 読み込み・有効化はオーナーの承認が必要です（`orca plugin dev watch .` が承認コマンドを表示します）。
+
+## ライセンス
+
+MIT（`LICENSE` を参照）。`assets/mascots/` の Bot マスコットは [Orca](https://github.com/stablyai/orca)（MIT License, © 2026 Lovecast Inc.）の画像を PNG に描き直したものです。
