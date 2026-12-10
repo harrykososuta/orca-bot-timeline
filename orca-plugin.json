@@ -4,6 +4,10 @@
   "name": "Bot タイムライン",
   "version": "0.1.0",
   "description": "Bot の一覧とワンクリック起動、Bot どうしのやり取りや自動化の実行履歴、各 Bot の会議記録をまとめて見られるパネル。",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Bot の一覧グリッドと、Bot どうしのやり取りを並べたタイムライン"
+  },
   "engines": {
     "orca": ">=1.4.259"
   },
