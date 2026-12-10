@@ -273,6 +273,24 @@ function botsFixtureAvatarReader() {
   })
 }
 
+/** UUID-shaped chat ids (the shape `orca bot chats --json` returns), used wherever a chat is opened. */
+const CHAT_IDS = {
+  KAWA_HOME: '11111111-0000-4000-8000-000000000001',
+  KAWA_SUB: '11111111-0000-4000-8000-000000000002',
+  KAWA_CLOSED: '11111111-0000-4000-8000-000000000003',
+  KANI_HOME: '22222222-0000-4000-8000-000000000001',
+  KANI_SUB: '22222222-0000-4000-8000-000000000002',
+  MENDAKO_HOME: '33333333-0000-4000-8000-000000000001'
+}
+const FIXTURE_CHAT_UUIDS: Record<string, string> = {
+  'chat-kawa-home': CHAT_IDS.KAWA_HOME,
+  'chat-kawa-sub': CHAT_IDS.KAWA_SUB,
+  'chat-kawa-closed': CHAT_IDS.KAWA_CLOSED,
+  'chat-kani-home': CHAT_IDS.KANI_HOME,
+  'chat-kani-sub': CHAT_IDS.KANI_SUB,
+  'chat-mendako-home': CHAT_IDS.MENDAKO_HOME
+}
+
 function botsFixtureCli(calls: string[][] = []) {
   return async (args: string[]) => {
     calls.push([...args])
@@ -282,7 +300,11 @@ function botsFixtureCli(calls: string[][] = []) {
       return i >= 0 ? args[i + 1] : undefined
     }
     if (cmd === 'bot list') return { bots: fixtureRawBots }
-    if (cmd.startsWith('bot chats')) return { bot: flag('--bot'), chats: fixtureRawChats[flag('--bot') ?? ''] ?? [] }
+    if (cmd.startsWith('bot chats')) {
+      // Real Orca chat ids are UUIDs; swap the readable fixture ids for UUID-shaped ones.
+      const chats = (fixtureRawChats[flag('--bot') ?? ''] ?? []).map((c) => ({ ...c, id: (c.id ? FIXTURE_CHAT_UUIDS[c.id] : undefined) ?? c.id }))
+      return { bot: flag('--bot'), chats }
+    }
     throw new Error(`unexpected cli: ${args.join(' ')}`)
   }
 }
@@ -357,7 +379,7 @@ test('bots.chats returns open chats on demand via read-only CLI', async () => {
   assert.equal(res.bot, 'kawa')
   assert.deepEqual(
     res.chats.map((c) => c.id),
-    ['chat-kawa-home', 'chat-kawa-sub']
+    [CHAT_IDS.KAWA_HOME, CHAT_IDS.KAWA_SUB]
   )
   assert.deepEqual(cliCalls, [['bot', 'chats', '--bot', 'kawa', '--json']])
   await worker.deactivate()
@@ -392,9 +414,9 @@ test('bots.open opens workspace directly, re-resolves workspaceId, falls back to
   assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-kani' })
 
   // 3. Explicit chatId -> runs `bot chats open <id> --bot <name> --focus --json` via action runner
-  const r3 = (await worker.request('bots.open', { bot: 'kawa', chatId: 'chat-kawa-sub' })) as BotOpenResult
+  const r3 = (await worker.request('bots.open', { bot: 'kawa', chatId: CHAT_IDS.KAWA_SUB })) as BotOpenResult
   assert.deepEqual(r3, { opened: true, via: 'chat' })
-  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-kawa-sub', '--bot', 'kawa', '--focus', '--json'])
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', CHAT_IDS.KAWA_SUB, '--bot', 'kawa', '--focus', '--json'])
   await worker.deactivate()
 
   // 4. Fallback when workspace.open fails -> finds Home chat via `bot chats` and opens via action runner
@@ -409,7 +431,7 @@ test('bots.open opens workspace directly, re-resolves workspaceId, falls back to
   const r4 = (await worker2.request('bots.open', { bot: 'kawa', workspaceId: 'ws-kawa' })) as BotOpenResult
   assert.deepEqual(r4, { opened: true, via: 'chat' })
   assert.deepEqual(cliCalls.at(-1), ['bot', 'chats', '--bot', 'kawa', '--json'])
-  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-kawa-home', '--bot', 'kawa', '--focus', '--json'])
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', CHAT_IDS.KAWA_HOME, '--bot', 'kawa', '--focus', '--json'])
   await worker2.deactivate()
 })
 
@@ -436,7 +458,7 @@ test('bots.open: preferHomeChat focuses Home chat and caches bot chats; falls ba
   assert.deepEqual(r1, { opened: true, via: 'chat' })
   assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-kawa' })
   assert.deepEqual(cliCalls, [['bot', 'chats', '--bot', 'kawa', '--json']])
-  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-kawa-home', '--bot', 'kawa', '--focus', '--json'])
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', CHAT_IDS.KAWA_HOME, '--bot', 'kawa', '--focus', '--json'])
 
   // Second call within 60 s reuses cached `bot chats`
   const r2 = (await worker.request('bots.open', { bot: 'kawa', preferHomeChat: true })) as BotOpenResult
@@ -472,7 +494,7 @@ test('bots.open: explicit chatId falls back to workspace.open when chat open fai
     }
   })
   const worker1 = await mountWorker(main, { host: okHost })
-  const r1 = (await worker1.request('bots.open', { bot: 'kawa', chatId: 'chat-kawa-closed' })) as BotOpenResult
+  const r1 = (await worker1.request('bots.open', { bot: 'kawa', chatId: CHAT_IDS.KAWA_CLOSED })) as BotOpenResult
   assert.deepEqual(r1, { opened: true, via: 'workspace' })
   assert.deepEqual(okHost.callsOf('workspace.open'), [{ workspaceId: 'ws-kawa' }])
   await worker1.deactivate()
@@ -487,7 +509,7 @@ test('bots.open: explicit chatId falls back to workspace.open when chat open fai
     }
   })
   const worker2 = await mountWorker(main, { host: badHost })
-  const r2 = (await worker2.request('bots.open', { bot: 'kawa', chatId: 'chat-kawa-closed' })) as BotOpenResult
+  const r2 = (await worker2.request('bots.open', { bot: 'kawa', chatId: CHAT_IDS.KAWA_CLOSED })) as BotOpenResult
   assert.equal(r2.opened, false)
   assert.equal(r2.via, 'chat')
   assert.match(r2.error ?? '', /chat already closed/)
@@ -501,8 +523,8 @@ test('bots.open resolves renamed bot aliases (e.g. antigravity -> Mendako, codex
     cliCalls.push([...args])
     const i = args.indexOf('--bot')
     const bot = i >= 0 ? args[i + 1] : ''
-    if (bot === 'Kani') return { bot, chats: [{ id: 'chat-kani-home', title: 'Home', home: true, closed: false }] }
-    if (bot === 'Mendako') return { bot, chats: [{ id: 'chat-mendako-home', title: 'Home', home: true, closed: false }] }
+    if (bot === 'Kani') return { bot, chats: [{ id: CHAT_IDS.KANI_HOME, title: 'Home', home: true, closed: false }] }
+    if (bot === 'Mendako') return { bot, chats: [{ id: CHAT_IDS.MENDAKO_HOME, title: 'Home', home: true, closed: false }] }
     return { bot, chats: [] }
   })
   main.setActionRunnerForTests(async (args) => {
@@ -523,11 +545,109 @@ test('bots.open resolves renamed bot aliases (e.g. antigravity -> Mendako, codex
   assert.deepEqual(r1, { opened: true, via: 'chat' })
   assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-mendako' })
   assert.deepEqual(cliCalls.at(-1), ['bot', 'chats', '--bot', 'Mendako', '--json'])
-  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-mendako-home', '--bot', 'Mendako', '--focus', '--json'])
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', CHAT_IDS.MENDAKO_HOME, '--bot', 'Mendako', '--focus', '--json'])
 
-  const r2 = (await worker.request('bots.open', { bot: 'codex-2', chatId: 'chat-kani-sub' })) as BotOpenResult
+  const r2 = (await worker.request('bots.open', { bot: 'codex-2', chatId: CHAT_IDS.KANI_SUB })) as BotOpenResult
   assert.deepEqual(r2, { opened: true, via: 'chat' })
   assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-kani' })
-  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', 'chat-kani-sub', '--bot', 'Kani', '--focus', '--json'])
+  assert.deepEqual(actionCalls.at(-1), ['bot', 'chats', 'open', CHAT_IDS.KANI_SUB, '--bot', 'Kani', '--focus', '--json'])
   await worker.deactivate()
+})
+
+test('bots.open refuses option-like or malformed chatId / bot names without running the CLI', async () => {
+  const actionCalls: string[][] = []
+  main.setCliRunnerForTests(botsFixtureCli([]))
+  main.setActionRunnerForTests(async (args) => {
+    actionCalls.push([...args])
+    return { ok: true }
+  })
+  main.setAvatarReaderForTests(botsFixtureAvatarReader())
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: fixtureWorkspaces, truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  for (const chatId of ['--help', '-x', 'not-a-uuid', `${CHAT_IDS.KAWA_SUB}\n--help`, `--help\n${CHAT_IDS.KAWA_SUB}`]) {
+    const r = (await worker.request('bots.open', { bot: 'kawa', chatId })) as BotOpenResult
+    assert.equal(r.opened, false, `chatId ${JSON.stringify(chatId)} is refused`)
+    assert.match(r.error ?? '', /チャット ID/)
+  }
+  assert.deepEqual(actionCalls, [], 'no CLI call for a malformed chatId')
+  assert.deepEqual(host.callsOf('workspace.open'), [], 'nothing is opened for a malformed chatId')
+
+  // An empty chatId is "no chatId": the workspace opens and the CLI is not called with ''.
+  const empty = (await worker.request('bots.open', { bot: 'kawa', chatId: '' })) as BotOpenResult
+  assert.deepEqual(empty, { opened: true, via: 'workspace' })
+  assert.deepEqual(actionCalls, [])
+
+  for (const bot of ['--help', '-x', 'ka\nwa', 'ka\u0000wa', 'ka\u001bwa']) {
+    for (const extra of [{ chatId: CHAT_IDS.KAWA_SUB }, { preferHomeChat: true }, {}]) {
+      const r = (await worker.request('bots.open', { bot, ...extra })) as BotOpenResult
+      assert.equal(r.opened, false, `bot ${JSON.stringify(bot)} is refused`)
+      assert.match(r.error ?? '', /Bot 名/)
+    }
+  }
+  assert.deepEqual(actionCalls, [], 'no CLI call for a malformed bot name')
+
+  // Valid values still run `bot chats open` as before.
+  const ok = (await worker.request('bots.open', { bot: 'kawa', chatId: CHAT_IDS.KAWA_SUB })) as BotOpenResult
+  assert.deepEqual(ok, { opened: true, via: 'chat' })
+  assert.deepEqual(actionCalls, [['bot', 'chats', 'open', CHAT_IDS.KAWA_SUB, '--bot', 'kawa', '--focus', '--json']])
+  await worker.deactivate()
+})
+
+test('bots.open never passes a malformed chat id picked from the chat list to the CLI', async () => {
+  const actionCalls: string[][] = []
+  main.setCliRunnerForTests(async (args) => {
+    const i = args.indexOf('--bot')
+    return { bot: args[i + 1], chats: [{ id: '--help', title: 'Home', home: true, closed: false }] }
+  })
+  main.setActionRunnerForTests(async (args) => {
+    actionCalls.push([...args])
+    return { ok: true }
+  })
+  main.setAvatarReaderForTests(botsFixtureAvatarReader())
+
+  // preferHomeChat with a working workspace: falls back to the workspace, no CLI call.
+  const okHost = mockHost({
+    results: {
+      'workspace.list': { workspaces: fixtureWorkspaces, truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker1 = await mountWorker(main, { host: okHost })
+  const r1 = (await worker1.request('bots.open', { bot: 'kawa', preferHomeChat: true })) as BotOpenResult
+  assert.deepEqual(r1, { opened: true, via: 'workspace' })
+  await worker1.deactivate()
+
+  // Default path with workspace.open failing: opened: false with the Japanese error.
+  const badHost = mockHost({
+    results: {
+      'workspace.list': { workspaces: fixtureWorkspaces, truncated: false },
+      'workspace.open': () => {
+        throw hostError('action_failed', 'workspace missing')
+      }
+    }
+  })
+  const worker2 = await mountWorker(main, { host: badHost })
+  const r2 = (await worker2.request('bots.open', { bot: 'kawa' })) as BotOpenResult
+  assert.equal(r2.opened, false)
+  assert.match(r2.error ?? '', /チャット ID の形式が正しくありません/)
+  assert.deepEqual(actionCalls, [])
+  await worker2.deactivate()
+})
+
+test('isValidChatId / isValidBotName', () => {
+  assert.ok(main.isValidChatId(CHAT_IDS.KAWA_HOME))
+  assert.ok(main.isValidChatId('9388CE7B-EE52-432F-9A9C-550A91578999'))
+  for (const v of ['', '--help', '-x', 'chat-kawa-home', `${CHAT_IDS.KAWA_HOME}\n`, ` ${CHAT_IDS.KAWA_HOME}`, null, 1]) {
+    assert.equal(main.isValidChatId(v), false, JSON.stringify(v))
+  }
+  for (const v of ['kawa', 'TTS check', 'Claude 最新情報check', 'codex-2']) assert.ok(main.isValidBotName(v), v)
+  for (const v of ['', '   ', '-x', '--help', 'a\nb', 'a\tb', 'a\u007fb', null]) {
+    assert.equal(main.isValidBotName(v), false, JSON.stringify(v))
+  }
 })

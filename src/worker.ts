@@ -37,6 +37,22 @@ const BOTS_CACHE_FILE = 'bots-cache.json'
 const BOTS_LIST_TTL = 5 * 60_000
 const BOT_CHATS_TTL = 60_000
 
+const CHAT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const INVALID_CHAT_ID_ERROR = 'チャット ID の形式が正しくありません'
+const INVALID_BOT_ERROR = 'Bot 名の形式が正しくありません'
+
+/** Orca chat ids are UUIDs (`orca bot chats --json`); anything else is never passed to the CLI. */
+export function isValidChatId(value: unknown): value is string {
+  return typeof value === 'string' && CHAT_ID_PATTERN.test(value)
+}
+
+/** A bot name passed as `--bot <name>`: non-empty, not option-like, no control characters. */
+export function isValidBotName(value: unknown): value is string {
+  if (typeof value !== 'string' || value.trim() === '' || value.startsWith('-')) return false
+  // eslint-disable-next-line no-control-regex
+  return !/[\u0000-\u001f\u007f]/.test(value)
+}
+
 /** Where the `orca` executable is: the setting, next to this Orca, or on PATH. */
 export function resolveOrcaPath(setting: unknown): string {
   if (typeof setting === 'string' && setting.trim()) return setting.trim()
@@ -367,6 +383,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Explicit action runner: only opens a specific bot chat (never mixes into READ_ONLY_COMMANDS). */
   const openChatCli = async (bot: string, chatId: string): Promise<unknown> => {
+    // Values come from the panel or the chat list: refuse anything that could be read as an option.
+    if (!isValidChatId(chatId)) throw new Error(INVALID_CHAT_ID_ERROR)
+    if (!isValidBotName(bot)) throw new Error(INVALID_BOT_ERROR)
     const args = ['bot', 'chats', 'open', chatId, '--bot', bot, '--focus', '--json']
     const run = actionRunnerOverride ?? (await runner())
     return run(args)
@@ -522,6 +541,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // proceed with the given name
     }
     const resolvedBot = resolveBotName(bot, avatars, aliases) ?? bot
+    if (!isValidBotName(resolvedBot)) return { opened: false, via: 'workspace' as const, error: INVALID_BOT_ERROR }
 
     const resolveWorkspaceId = async (): Promise<string> => {
       const given = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
@@ -548,6 +568,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     const chatId = typeof input?.chatId === 'string' ? input.chatId.trim() : ''
     if (chatId) {
+      if (!isValidChatId(chatId)) return { opened: false, via: 'chat' as const, error: INVALID_CHAT_ID_ERROR }
       const ws = await tryOpenWorkspace()
       try {
         await openChatCli(resolvedBot, chatId)
