@@ -140,6 +140,13 @@ def _(d):
     line(d, [(0.32, 0.5), (0.68, 0.5)], 0.1)
 
 
+@glyph('bell')
+def _(d):
+    d.ellipse((*p(0.32, 0.22), *p(0.68, 0.60)), fill=WHITE)
+    d.polygon([p(0.32, 0.42), p(0.68, 0.42), p(0.75, 0.66), p(0.25, 0.66)], fill=WHITE)
+    d.ellipse((*p(0.43, 0.71), *p(0.57, 0.82)), fill=WHITE)
+
+
 def save(img, *parts):
     path = os.path.join(ROOT, *parts)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -161,6 +168,10 @@ KIND_GLYPH = {
     'automation': 'bolt',
     'status': 'pulse',
 }
+
+img, d = canvas('#1d4ed8', 'circle')
+GLYPHS['bell'](d)
+save(img, 'kinds', 'unread.png')
 
 for kind, color in KIND_COLOR.items():
     img, d = canvas(color, 'square')

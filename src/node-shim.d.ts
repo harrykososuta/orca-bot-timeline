@@ -28,6 +28,8 @@ declare module 'node:os' {
 declare module 'node:path' {
   export function dirname(path: string): string
   export function join(...parts: string[]): string
+  export function isAbsolute(path: string): boolean
+  export function resolve(...parts: string[]): string
 }
 declare const process: {
   platform: string

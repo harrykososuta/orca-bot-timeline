@@ -1,11 +1,11 @@
-// 会議タイムライン: kawa's video Topic meetings, one at a time, as a timeline the owner reads to
-// decide. Read only: the panel only asks its own worker for the meeting files (`meetings.load`).
+// 会議タイムライン: reads Bot meeting records through the plugin's worker.
 import {
   atom,
   Badge,
   Box,
   Button,
   Callout,
+  Checkbox,
   Collapsible,
   EmptyState,
   Heading,
@@ -29,7 +29,7 @@ import {
   update,
   type PanelContext
 } from 'orca'
-import { actorIcon, actorRole } from './icons'
+import { actorIcon, actorRole, resolveBotName } from './icons'
 import {
   ALL_TOPICS,
   chatBlocks,
@@ -72,6 +72,7 @@ const loadError = atom<string | null>(null)
 const openingTarget = atom<string | null>(null)
 const openError = atom<string | null>(null)
 const selected = atom('selectedMeeting', '', { persist: 'plugin' })
+const botSelection = atom<string[] | null | 'legacy'>('visibleMeetingBots', 'legacy', { persist: 'plugin' })
 const topicFilter = atom('meetingTopic', ALL_TOPICS)
 /** Messages whose notes (or whole old-style report) are open, by `<file>#<index>`. */
 const expanded = atom<Record<string, boolean>>({})
@@ -87,9 +88,13 @@ function openKey(bot: string, chatId?: string): string {
   return `${bot.trim()}:${chatId?.trim() ?? ''}`
 }
 
-function chairName(chair: string | undefined): string {
-  const c = chair?.trim()
-  return c && c !== '—' ? c : 'kawa'
+function currentBotName(name: string): string {
+  const d = read(data)
+  return resolveBotName(name, d?.avatars, d?.avatarAliases) ?? name
+}
+
+function chairName(chair: string): string {
+  return actorRole(chair) === 'bot' ? currentBotName(chair) : ''
 }
 
 export async function openChat(bot: string, chatId?: string): Promise<void> {
@@ -120,8 +125,15 @@ export async function refresh(): Promise<void> {
   const mine = ++generation
   set(loading, true)
   try {
-    const answer = await plugin.request('meetings.load', { selected: read(selected) || null }, { timeoutMs: 30_000 })
+    const bots = read(botSelection)
+    const query = { selected: read(selected) || null, ...(bots === 'legacy' ? {} : { bots }) }
+    const answer = await plugin.request('meetings.load', query, { timeoutMs: 30_000 })
     if (mine !== generation) return
+    if (answer.selectedHidden) {
+      set(selected, '')
+      set(topicFilter, ALL_TOPICS)
+      set(openError, null)
+    }
     set(data, answer)
     set(loadError, null)
   } catch (err) {
@@ -163,7 +175,10 @@ export function setup(ctx: PanelContext): void {
   }
   void readSetting()
   try {
-    ctx.subscriptions.push(settings.onDidChange(({ key }) => key === 'refreshSeconds' && void readSetting()))
+    ctx.subscriptions.push(settings.onDidChange(({ key }) => {
+      if (key === 'refreshSeconds') void readSetting()
+      if (key === 'meetingsFolder') void refresh()
+    }))
   } catch {
     // settings unavailable: keep the default interval
   }
@@ -247,18 +262,21 @@ function MeetingCard({ m }: { m: MeetingSummary }) {
             <Text size="xs" muted>
               {`発言 ${m.entryCount} 件`}
             </Text>
+            {chair ? <Text size="xs" muted>{`議長 ${chair}`}</Text> : null}
           </Row>
         </Stack>
         <Row gap="xs" align="center">
-          <IconButton
-            icon="open-external"
-            label={`${chair} のチャットを開く`}
-            tooltip={`${chair} のチャットを開く`}
-            variant="ghost"
-            size="xs"
-            disabled={opening}
-            onPress={() => openChat(chair, m.chatId)}
-          />
+          {chair ? (
+            <IconButton
+              icon="open-external"
+              label={`${chair} のチャットを開く`}
+              tooltip={`${chair} のチャットを開く`}
+              variant="ghost"
+              size="xs"
+              disabled={opening}
+              onPress={() => openChat(chair, m.chatId)}
+            />
+          ) : null}
           <IconButton icon="next" label={`「${m.title}」を開く`} onPress={() => open(m.file)} />
         </Row>
       </Row>
@@ -297,17 +315,59 @@ function BrokenList({ d }: { d: MeetingsData }) {
   )
 }
 
+function VisibleBotPicker({ d }: { d: MeetingsData }) {
+  const keyFor = (name: string) => currentBotName(name).toLowerCase()
+  const visibleKeys = (value: string[] | null | 'legacy') => {
+    const filter = value === 'legacy' ? d.visibleBots : value
+    return filter === null ? null : new Set(filter.map(keyFor))
+  }
+  const visible = visibleKeys(read(botSelection))
+  const selectedCount = d.botOptions.filter((name) => !visible || visible.has(keyFor(name))).length
+  const applyFilter = (value: string[] | null) => {
+    set(botSelection, value)
+    void refresh()
+  }
+  const checkBot = (key: string, checked: boolean) => {
+    update(botSelection, (value) => {
+      const next = visibleKeys(value) ?? new Set(d.botOptions.map(keyFor))
+      if (checked) next.add(key)
+      else next.delete(key)
+      return [...next]
+    })
+    void refresh()
+  }
+  return (
+    <Collapsible title="表示する Bot" description={visible === null ? 'すべて表示' : `${selectedCount} 件選択中`}>
+      <Stack gap="sm">
+        <Row gap="xs" wrap>
+          <Button size="xs" variant="outline" disabled={visible === null} onPress={() => applyFilter(null)}>すべて表示</Button>
+          <Button size="xs" variant="ghost" disabled={selectedCount === 0} onPress={() => applyFilter([])}>すべて外す</Button>
+        </Row>
+        {d.botOptions.length ? d.botOptions.map((name) => (
+          <Row key={name} gap="xs" align="center">
+            <Mascot name={name} size={20} />
+            <Checkbox label={name} checked={visible === null || visible.has(keyFor(name))} onChange={(checked) => checkBot(keyFor(name), checked)} />
+          </Row>
+        )) : <Text size="xs" muted>選べる Bot がまだありません。</Text>}
+      </Stack>
+    </Collapsible>
+  )
+}
+
 function MeetingList({ d }: { d: MeetingsData }) {
   const waiting = d.meetings.filter((m) => m.status === 'waiting-owner').length
   return (
     <Stack gap="sm">
+      <VisibleBotPicker d={d} />
       {waiting ? (
         <Callout tone="warning" title={`オーナーの判断待ちの会議 ${waiting} 件`} icon="bell">
           <Text size="sm">開くと、一番上に「決まったこと・構成・理由・オーナーへの質問」が出ます。</Text>
         </Callout>
       ) : null}
-      {d.meetings.length === 0 && d.broken.length === 0 ? (
-        <EmptyState icon="calendar" title="まだ会議はありません" description="kawa が動画 Topic 会議を始めると、ここに並びます。" />
+      {d.meetings.length === 0 && d.visibleBots !== null ? (
+        <EmptyState icon="search" title="指定した Bot の会議はありません" description="「表示する Bot」で選択を変えるか、「すべて表示」を押してください。" />
+      ) : d.meetings.length === 0 && d.broken.length === 0 ? (
+        <EmptyState icon="calendar" title="まだ会議はありません" description="Bot の meetings フォルダに会議の JSON を保存すると表示されます。別の保存先は Orca のプラグイン設定で追加できます。" />
       ) : null}
       {d.meetings.map((m) => (
         <MeetingCard key={m.file} m={m} />
@@ -326,15 +386,17 @@ function MeetingHeader({ m }: { m: Meeting }) {
     <Box border radius="md" padding="sm" gap="xs" background="card">
       <Row justify="between" align="start" gap="xs" wrap>
         <Heading level={3}>{m.title}</Heading>
-        <Button
-          variant="outline"
-          size="xs"
-          icon="open-external"
-          disabled={opening}
-          onPress={() => openChat(chair, m.chatId)}
-        >
-          {`${chair} のチャット`}
-        </Button>
+        {chair ? (
+          <Button
+            variant="outline"
+            size="xs"
+            icon="open-external"
+            disabled={opening}
+            onPress={() => openChat(chair, m.chatId)}
+          >
+            {`${chair} のチャット`}
+          </Button>
+        ) : null}
       </Row>
       <Row gap="xs" wrap align="center">
         <StatusBadge status={m.status} />
@@ -413,7 +475,7 @@ function DecisionDetails({ m, d }: { m: Meeting; d: Decision }) {
 
 /**
  * The meeting in plain Japanese, pinned at the top like a channel header: what was decided, the
- * outline, why (kawa's まとめ), what the owner is asked, then the smaller print.
+ * outline, the reason, what the owner is asked, then the smaller print.
  */
 function Summary({ m }: { m: Meeting }) {
   const d = m.decision
@@ -451,18 +513,20 @@ function Summary({ m }: { m: Meeting }) {
           <Text size="sm">この会議はオーナーの判断待ちです。</Text>
         </Callout>
       ) : null}
-      <Row gap="xs" align="center" wrap>
-        <Button
-          variant="solid"
-          tone={waiting ? 'warning' : 'accent'}
-          size="sm"
-          icon="open-external"
-          disabled={opening}
-          onPress={() => openChat(chair, m.chatId)}
-        >
-          {waiting ? `${chair} のチャットで返事する` : `${chair} のチャットを開く`}
-        </Button>
-      </Row>
+      {chair ? (
+        <Row gap="xs" align="center" wrap>
+          <Button
+            variant="solid"
+            tone={waiting ? 'warning' : 'accent'}
+            size="sm"
+            icon="open-external"
+            disabled={opening}
+            onPress={() => openChat(chair, m.chatId)}
+          >
+            {waiting ? `${chair} のチャットで返事する` : `${chair} のチャットを開く`}
+          </Button>
+        </Row>
+      ) : null}
       {steps.length || outline || why || d?.disagreements.length || d?.rejected.length ? (
         <Collapsible title="結論の詳細（構成案・理由・意見が分かれた点）" description="クリックで開く">
           <Stack gap="sm">
@@ -548,23 +612,26 @@ function Agenda({ m }: { m: Meeting }) {
 }
 
 const entryKey = (m: Meeting, e: MeetingEntry) => `${m.file}#${e.index}`
+type ChatSide = 'start' | 'end'
 
 function toggle(a: typeof expanded, key: string): void {
   update(a, (prev) => ({ ...prev, [key]: !prev[key] }))
 }
 
 /** A LINE-style reply quote: "↳ Kani（1回目の意見）" and the first words of that message. */
-function ReplyLine({ m, e }: { m: Meeting; e: MeetingEntry }) {
+function ReplyLine({ m, e, side }: { m: Meeting; e: MeetingEntry; side: ChatSide }) {
   const to = m.entries.find((x) => x.index === e.replyTo)
   if (!to) {
     return (
-      <Text size="xs" muted>
-        ↳ 前の発言への返事
-      </Text>
+      <Row justify={side}>
+        <Text size="xs" muted>
+          ↳ 前の発言への返事
+        </Text>
+      </Row>
     )
   }
   return (
-    <Row gap="xs" align="center">
+    <Row gap="xs" align="center" justify={side}>
       <Mascot name={to.speaker} size={14} />
       <Text size="xs" muted truncate>
         {`↳ ${to.speaker}（${roundLabel(to.round)}）への返事：${plainLine(resolveTopicIds(to.text, m.agenda, 'field'), 50)}`}
@@ -574,10 +641,12 @@ function ReplyLine({ m, e }: { m: Meeting; e: MeetingEntry }) {
 }
 
 /** One chat post: a rounded bubble. */
-function Bubble({ m, text }: { m: Meeting; text: string }) {
+function Bubble({ m, text, side }: { m: Meeting; text: string; side: ChatSide }) {
   return (
-    <Box background="muted" radius="lg" paddingX="sm" paddingY="xs" maxWidth="100%">
-      <Prose m={m} text={text} />
+    <Box align={side}>
+      <Box background="muted" radius="lg" paddingX="sm" paddingY="xs" maxWidth="100%">
+        <Prose m={m} text={text} />
+      </Box>
     </Box>
   )
 }
@@ -587,16 +656,16 @@ function Bubble({ m, text }: { m: Meeting; text: string }) {
  * and sources behind it are folded under メモと出典. An old-style long report shows its start
  * in a bubble and the rest behind 全文を見る.
  */
-function MessageBody({ m, e }: { m: Meeting; e: MeetingEntry }) {
+function MessageBody({ m, e, side }: { m: Meeting; e: MeetingEntry; side: ChatSide }) {
   const key = entryKey(m, e)
   const open = !!read(expanded)[key]
   const report = !e.detail && e.text.length > LONG_MESSAGE
   const posts = report ? [previewMarkdown(e.text, 3, 160).preview] : bubbles(e.text)
   return (
     <Stack gap="xs">
-      {e.replyTo !== undefined ? <ReplyLine m={m} e={e} /> : null}
+      {e.replyTo !== undefined ? <ReplyLine m={m} e={e} side={side} /> : null}
       {posts.map((b, i) => (
-        <Bubble key={i} m={m} text={b} />
+        <Bubble key={i} m={m} text={b} side={side} />
       ))}
       {report ? (
         <Collapsible title="全文を見る" description={`長い報告（${e.text.length.toLocaleString()} 字）`} open={open} onChange={() => toggle(expanded, key)}>
@@ -614,20 +683,25 @@ function MessageBody({ m, e }: { m: Meeting; e: MeetingEntry }) {
 
 const AVATAR = 32
 
-/** Chat-style: the mascot on the left, the name line, then each message of the run. */
+/** The chair speaks from the left, with the other speakers on the right. */
 function MessageGroup({ m, speaker, entries }: { m: Meeting; speaker: string; entries: MeetingEntry[] }) {
-  const role = m.participants.find((p) => p.bot === speaker)?.role || (speaker === m.chair ? '議長' : '')
+  const isChair = currentBotName(speaker).toLowerCase() === chairName(m.chair).toLowerCase()
+  const side = isChair ? 'start' : 'end'
+  const role = m.participants.find((p) => p.bot === speaker)?.role || (isChair ? '議長' : '')
   const d = read(data)
+  const mascot = (
+    <Box width={AVATAR} height={AVATAR} shrink={false}>
+      <Image src={actorIcon(speaker, d?.avatars, d?.avatarAliases)} alt="" size="full" fit="contain" rounded />
+    </Box>
+  )
   return (
-    <Row gap="sm" align="start">
-      <Box width={AVATAR} height={AVATAR} shrink={false}>
-        <Image src={actorIcon(speaker, d?.avatars, d?.avatarAliases)} alt="" size="full" fit="contain" rounded />
-      </Box>
-      <Box grow gap="xs" minWidth={0}>
+    <Row gap="sm" align="start" justify={side}>
+      {isChair ? mascot : null}
+      <Box gap="xs" minWidth={0} maxWidth="80%">
         {entries.map((e, i) => (
           <Stack key={e.index} gap="xs">
             {i === 0 || e.stance === '反論' || e.stance === '反対' || e.stance === '質問' ? (
-              <Row gap="xs" align="center" wrap>
+              <Row gap="xs" align="center" justify={side} wrap>
                 {i === 0 ? (
                   <>
                     {actorRole(speaker) === 'bot' ? (
@@ -648,10 +722,11 @@ function MessageGroup({ m, speaker, entries }: { m: Meeting; speaker: string; en
                 {e.stance && e.stance !== '結論' ? <Badge tone={STANCE_TONE[e.stance] ?? 'neutral'}>{e.stance}</Badge> : null}
               </Row>
             ) : null}
-            <MessageBody m={m} e={e} />
+            <MessageBody m={m} e={e} side={side} />
           </Stack>
         ))}
       </Box>
+      {isChair ? null : mascot}
     </Row>
   )
 }
@@ -737,9 +812,9 @@ function Sources({ d }: { d: MeetingsData }) {
             />
           ))}
         </List>
-        <Text size="xs" muted>
-          {`フォルダ：${d.folder}`}
-        </Text>
+        {d.folders.map((folder) => (
+          <Text key={folder} size="xs" muted>{folder}</Text>
+        ))}
       </Stack>
     </Collapsible>
   )
@@ -803,6 +878,11 @@ export default function Panel() {
               </Button>
             </Row>
           </Stack>
+        </Callout>
+      ) : null}
+      {d.folderError ? (
+        <Callout tone="warning" title="会議記録の追加フォルダ" icon="warning">
+          <Text size="sm">{d.folderError}</Text>
         </Callout>
       ) : null}
       {file ? (

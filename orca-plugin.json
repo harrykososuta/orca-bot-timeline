@@ -3,7 +3,7 @@
   "id": "bot-timeline",
   "name": "Bot タイムライン",
   "version": "0.1.0",
-  "description": "全 Bot の一覧とワンクリック起動、Bot どうしの依頼・質問・返事・完了報告と自動化の実行の時系列、kawa の動画 Topic 会議をまとめて見られるパネル。",
+  "description": "Bot の一覧とワンクリック起動、Bot どうしのやり取りや自動化の実行履歴、各 Bot の会議記録をまとめて見られるパネル。",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -48,6 +48,13 @@
         "key": "orcaPath",
         "title": "orca コマンドの場所",
         "description": "空のままなら、この Orca に同梱の orca を自動で探します。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "meetingsFolder",
+        "title": "会議記録の追加フォルダ",
+        "description": "各 Bot の meetings フォルダに加えて読む場所です。会議の JSON を保存したフォルダの絶対パスを指定できます。省略可。",
         "type": "string",
         "default": ""
       }

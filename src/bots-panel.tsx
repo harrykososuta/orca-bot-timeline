@@ -216,7 +216,6 @@ function botBadges(bot: BotEntry): BadgeInfo[] {
   const out: BadgeInfo[] = []
   if (bot.status === 'permission') out.push({ label: '確認待ち', tone: 'warning' })
   else if (bot.status === 'working') out.push({ label: '稼働中', tone: 'accent' })
-  if (bot.unread) out.push({ label: '未読', tone: 'accent' })
   if (bot.paused) out.push({ label: '停止中', tone: 'neutral' })
   return out
 }
@@ -227,11 +226,16 @@ function cardTone(bot: BotEntry): Tone | undefined {
   return undefined
 }
 
-function BotAvatarImage({ name, d, size }: { name: string; d: BotsData; size: number }) {
-  const src = actorIcon(name, d.avatars, d.avatarAliases)
+function BotAvatarImage({ bot, d, size }: { bot: BotEntry; d: BotsData; size: number }) {
+  const src = actorIcon(bot.name, d.avatars, d.avatarAliases)
   return (
-    <Box width={size} height={size} shrink={false}>
-      <Image src={src} alt="" size="full" fit="contain" rounded />
+    <Box direction="row" align="start" shrink={false}>
+      <Box width={size} height={size} shrink={false}>
+        <Image src={src} alt="" size="full" fit="contain" rounded />
+      </Box>
+      <Box width={16} height={16} shrink={false}>
+        {bot.unread ? <Image src="assets/kinds/unread.png" alt={`${bot.name} に未読があります`} size="full" fit="contain" /> : null}
+      </Box>
     </Box>
   )
 }
@@ -315,7 +319,7 @@ function BotListCard({ bot, d }: { bot: BotEntry; d: BotsData }) {
       <Row justify="between" align="start" gap="sm">
         <Box grow minWidth={0}>
           <Row gap="sm" align="start">
-            <BotAvatarImage name={bot.name} d={d} size={36} />
+            <BotAvatarImage bot={bot} d={d} size={36} />
             <Box grow minWidth={0} gap="xs">
               <Row gap="xs" wrap align="center">
                 <Link onPress={() => openBot(bot)}>{bot.name}</Link>
@@ -393,7 +397,7 @@ function BotGridCard({ bot, d }: { bot: BotEntry; d: BotsData }) {
       width={116}
       align="center"
     >
-      <BotAvatarImage name={bot.name} d={d} size={40} />
+      <BotAvatarImage bot={bot} d={d} size={40} />
       <Button
         variant="ghost"
         size="xs"

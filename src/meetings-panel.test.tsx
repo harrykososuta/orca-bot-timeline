@@ -1,4 +1,4 @@
-import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel, type TreeSnapshot } from 'orca/testing'
 import { demoMeetings, meetingFiles, SHAPED_MEETING } from './meeting-fixtures'
 import * as panelModule from './meetings-panel'
 
@@ -13,6 +13,7 @@ async function open(
   options: {
     files?: Record<string, string>
     selected?: string
+    visibleBots?: string[] | null
     calls?: (string | null | undefined)[]
     openCalls?: OpenInput[]
     openHandler?: (input: OpenInput) => { opened: boolean; via: 'workspace' | 'chat'; error?: string }
@@ -20,9 +21,9 @@ async function open(
 ) {
   const host = mockHost({
     requests: {
-      'meetings.load': (input: { selected?: string | null }) => {
+      'meetings.load': (input: { selected?: string | null; bots?: string[] | null }) => {
         options.calls?.push(input?.selected)
-        return demoMeetings(input?.selected ?? null, options.files)
+        return demoMeetings(input?.selected ?? null, options.files, input?.bots)
       },
       'bots.open': (input: OpenInput) => {
         options.openCalls?.push(input)
@@ -32,13 +33,27 @@ async function open(
   })
   panel = await mount(panelModule, {
     host,
-    persisted: options.selected ? { plugin: { selectedMeeting: options.selected } } : undefined
+    persisted: { plugin: {
+      ...(options.selected ? { selectedMeeting: options.selected } : {}),
+      ...(options.visibleBots !== undefined ? { visibleMeetingBots: options.visibleBots } : {})
+    } }
   })
   return panel
 }
 
 const tree = (p: TestPanel) => JSON.stringify(p.tree())
 const has = (p: TestPanel, s: string) => tree(p).includes(s)
+
+function chatRow(node: TreeSnapshot | string | null, speaker: string): TreeSnapshot | undefined {
+  if (!node || typeof node === 'string') return
+  const children = node.children ?? []
+  const hasAvatar = children.some((child) => typeof child !== 'string' && child.props?.height === 32)
+  if (node.type === 'Row' && hasAvatar && JSON.stringify(node).includes(`"children":["${speaker}"]`)) return node
+  for (const child of children) {
+    const row = chatRow(child, speaker)
+    if (row) return row
+  }
+}
 
 test('the list: newest first, status badges, mascots, the broken file apart', async () => {
   const p = await open()
@@ -155,10 +170,30 @@ test('renamed bots keep their mascots: by bot.json name, by folder name; unknown
   assert.ok(has(p, '"assets/mascots/G1-b3dbf4.png"'), 'Mendako')
   assert.ok(has(p, '"assets/mascots/J1-f8cfa8.png"'), 'Kani')
   // the entry written as "antigravity" (the folder) also gets Mendako's mascot
-  const t = tree(p)
-  const i = t.indexOf('"antigravity"')
-  assert.ok(i >= 0)
-  assert.ok(t.lastIndexOf('assets/mascots/G1-b3dbf4.png', i) > t.lastIndexOf('"Kani"', i), 'mascot next to antigravity')
+  const row = chatRow(p.tree(), 'antigravity')
+  assert.ok(JSON.stringify(row?.children?.at(-1)).includes('assets/mascots/G1-b3dbf4.png'), 'mascot next to antigravity')
+})
+
+test('the chair speaks from the left and the other speakers from the right', async () => {
+  const files = shapedFiles()
+  const meeting = JSON.parse(files[SHAPED])
+  meeting.chair = 'Mendako'
+  files[SHAPED] = JSON.stringify(meeting)
+  const openCalls: OpenInput[] = []
+  const p = await open({ selected: SHAPED, files, openCalls })
+  const snapshot = p.tree()
+  const chair = chatRow(snapshot, 'Mendako')
+  const participant = chatRow(snapshot, 'kawa')
+  assert.equal(chair?.props?.justify, 'start')
+  assert.equal(participant?.props?.justify, 'end')
+  assert.equal(chatRow(snapshot, 'antigravity')?.props?.justify, 'start', 'the chair can also speak under a former name')
+  assert.ok(JSON.stringify(chair?.children?.[0]).includes('"type":"Image"'), 'chair mascot comes first')
+  assert.ok(JSON.stringify(participant?.children?.at(-1)).includes('"type":"Image"'), 'participant mascot comes last')
+  assert.ok(JSON.stringify(chair?.children?.[1]).includes('"align":"start"'))
+  assert.ok(JSON.stringify(participant?.children?.[0]).includes('"align":"end"'))
+  assert.equal(p.find({ type: 'Row', text: /↳ Kani（1回目の意見）への返事/ })?.props.justify, 'start')
+  await p.press({ type: 'Button', text: 'Mendako のチャット' })
+  assert.equal(openCalls.at(-1)?.bot, 'Mendako')
 })
 
 test('a chat: one header per run of a speaker, a bubble per paragraph, notes folded, reply quoted', async () => {
@@ -192,6 +227,41 @@ test('empty folder: まだ会議はありません', async () => {
   const p = await open({ files: {} })
   assert.ok(has(p, 'まだ会議はありません'))
   assert.deepEqual(p.errors, [])
+})
+
+test('a meeting excluded by the Bot setting returns to the list without a missing-file warning', async () => {
+  const p = await open({ selected: FULL, visibleBots: ['Kani'] })
+  assert.ok(has(p, '指定した Bot の会議はありません'))
+  assert.ok(!has(p, 'この会議の記録は見つかりません'))
+  assert.equal(p.persisted.plugin.selectedMeeting, '')
+})
+
+test('the Bot checkboxes start checked, persist a selection, and can restore all meetings', async () => {
+  const files = { ...meetingFiles(), 'other.json': '{"title":"別の Bot の会議","chair":"antigravity"}' }
+  const picker = { type: 'Collapsible', label: '表示する Bot' }
+  const checkbox = { type: 'Checkbox', label: 'Mendako' }
+  const p = await open({ files })
+  await p.toggle(picker)
+  assert.equal(p.valueOf(checkbox), true)
+  assert.equal(p.valueOf({ type: 'Checkbox', label: 'kawa' }), true)
+  assert.equal(p.valueOf({ type: 'Checkbox', label: 'Kani' }), true, 'a known Bot can be selected before it chairs a meeting')
+  assert.ok(has(p, '"assets/mascots/J1-f8cfa8.png"'), 'Kani has a mascot in the picker even without a meeting')
+  await p.toggle(checkbox)
+  assert.ok(!has(p, '別の Bot の会議'))
+  await p.press({ type: 'Button', text: 'すべて外す' })
+  assert.ok(has(p, '指定した Bot の会議はありません'))
+  await p.toggle(checkbox)
+  assert.ok(has(p, '別の Bot の会議') && !has(p, '動画 Topic 会議（2026-12-03）'))
+  const saved = p.persisted.plugin.visibleMeetingBots as string[]
+  assert.deepEqual(saved, ['mendako'])
+  await p.unmount()
+
+  const reopened = await open({ files, visibleBots: saved })
+  assert.ok(has(reopened, '別の Bot の会議') && !has(reopened, '動画 Topic 会議（2026-12-03）'))
+  await reopened.toggle(picker)
+  await reopened.press({ type: 'Button', text: 'すべて表示' })
+  assert.ok(has(reopened, '動画 Topic 会議（2026-12-03）'))
+  assert.equal(reopened.persisted.plugin.visibleMeetingBots, null)
 })
 
 test('only broken files: no empty state, the broken list instead', async () => {

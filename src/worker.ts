@@ -22,7 +22,7 @@ import {
   type RawWorkspace
 } from './bots'
 import { resolveBotName } from './icons'
-import { meetingsFolder, meetingsReader } from './meeting-files'
+import { meetingsReader } from './meeting-files'
 import { loadMeetings, type MeetingsReader } from './meetings'
 import { buildTimeline, plain, type SourceStatus, type TimelineData } from './model'
 import { cutoffFor, parseSnapshot, TimelineStore, type Snapshot } from './refresh'
@@ -132,10 +132,10 @@ export function setAvatarReaderForTests(reader: AvatarReader | null): void {
   avatarOverride = reader
 }
 
-let meetingsOverride: { reader: MeetingsReader; folder: string } | null = null
+let meetingsOverride: MeetingsReader | null = null
 /** Tests replace the meeting folder reader so they never read the real folder. */
-export function setMeetingsReaderForTests(reader: MeetingsReader | null, folder = 'テスト用フォルダ'): void {
-  meetingsOverride = reader ? { reader, folder } : null
+export function setMeetingsReaderForTests(reader: MeetingsReader | null): void {
+  meetingsOverride = reader
 }
 
 /** Where the last snapshot is kept. */
@@ -346,8 +346,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('meetings.load', async (input) => {
-    const m = meetingsOverride ?? { reader: readMeetings, folder: meetingsFolder() }
-    return loadMeetings(m.reader, m.folder, input?.selected, avatarOverride ?? readAvatars)
+    const config = await orca.settings.get().catch(() => null)
+    const additionalFolder = typeof config?.meetingsFolder === 'string' ? config.meetingsFolder : undefined
+    let botFilter: string[] | null = null
+    if (Array.isArray(input?.bots)) {
+      botFilter = input.bots.filter((name) => typeof name === 'string')
+    } else if (input?.bots === undefined && typeof config?.meetingBots === 'string') {
+      const previous = config.meetingBots.split(/\r?\n/).map((name) => name.trim()).filter(Boolean)
+      if (previous.length) botFilter = previous
+    }
+    return loadMeetings(() => (meetingsOverride ?? readMeetings)(additionalFolder), input?.selected, avatarOverride ?? readAvatars, botFilter)
   })
 
   // ---------- Bots 一覧 ----------

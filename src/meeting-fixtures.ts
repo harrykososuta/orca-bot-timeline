@@ -241,11 +241,11 @@ export function fakeMeetingFs(files: Record<string, { text: string; mtime: numbe
   return {
     readdir: (p) => {
       const prefix = norm(p) + '/'
-      const out = Object.keys(files)
+      const names = Object.keys(files)
         .filter((f) => f.startsWith(prefix))
-        .map((f) => f.slice(prefix.length))
-      if (!out.length) throw new Error('ENOENT')
-      return out
+        .map((f) => f.slice(prefix.length).split('/')[0])
+      if (!names.length) throw new Error('ENOENT')
+      return [...new Set(names)]
     },
     mtime: (p) => files[norm(p)]?.mtime ?? null,
     readText: (p) => {
@@ -260,6 +260,6 @@ export function fakeMeetingFs(files: Record<string, { text: string; mtime: numbe
 export const DEMO_FOLDER = 'C:\\Users\\owner\\.orca\\bots\\kawa\\meetings'
 
 /** What the worker answers for these files (the panel tests and check scenarios). */
-export function demoMeetings(selected: string | null = null, files: Record<string, string> = meetingFiles()): MeetingsData {
-  return loadMeetings(() => readMeetingTexts(files), DEMO_FOLDER, selected, fixtureAvatarReader())
+export function demoMeetings(selected: string | null = null, files: Record<string, string> = meetingFiles(), bots: string[] | null = null): MeetingsData {
+  return loadMeetings(() => ({ ...readMeetingTexts(files), folders: [DEMO_FOLDER] }), selected, fixtureAvatarReader(), bots)
 }

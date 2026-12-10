@@ -11,9 +11,8 @@ declare module 'orca' {
      * button), `peek` never starts one, `wait` answers only after it ends (tests, timing).
      * `days` is the period shown (default 7, 0 = all). */
     'timeline.load': { input: { force?: boolean; peek?: boolean; wait?: boolean; days?: number }; output: TimelineData }
-    /** Reads kawa's meeting records (read-only): the list, plus the meeting file `selected` in
-     * full. Files are re-read when their modification time changes. */
-    'meetings.load': { input: { selected?: string | null }; output: MeetingsData }
+    /** Returns the list and full selected record. Null shows all Bots; an array selects specific chairs. */
+    'meetings.load': { input: { selected?: string | null; bots?: string[] | null }; output: MeetingsData }
     /** Loads every bot, joined with its avatar and live workspace status. Cached in memory and
      * `bots-cache.json`; `force` re-reads `orca bot list`. */
     'bots.load': { input: { force?: boolean } | undefined; output: BotsData }

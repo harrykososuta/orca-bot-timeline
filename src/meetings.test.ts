@@ -265,6 +265,6 @@ test('Meeting and MeetingSummary carry chair (with fallbacks) and optional chatI
 
   const noChair = parsed({ id: 'm3', title: '議長なし' })
   const s3 = summarize(noChair)
-  assert.equal(s3.chair, 'kawa')
+  assert.equal(s3.chair, '—')
   assert.equal(s3.chatId, undefined)
 })

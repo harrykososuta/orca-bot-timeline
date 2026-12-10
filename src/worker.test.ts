@@ -210,6 +210,58 @@ test('meetings.load survives a reader that throws', async () => {
   await worker.deactivate()
 })
 
+test('meetings.load uses the current additional folder setting on every refresh', async () => {
+  let meetingsFolder = ''
+  const host = mockHost({ results: { 'settings.get': () => ({ settings: { meetingsFolder } }) } })
+  const calls: (string | undefined)[] = []
+  main.setMeetingsReaderForTests((folder) => {
+    calls.push(folder)
+    return readMeetingTexts({})
+  })
+  main.setAvatarReaderForTests(fixtureAvatarReader())
+  const worker = await mountWorker(main, { host })
+  await worker.request('meetings.load', {})
+  meetingsFolder = 'C:/meetings'
+  await worker.request('meetings.load', {})
+  assert.deepEqual(calls, ['', 'C:/meetings'])
+  await worker.deactivate()
+})
+
+test('meetings.load defaults to all chairs, reads legacy choices, and uses the current selection', async () => {
+  let meetingBots = ''
+  const host = mockHost({ results: { 'settings.get': () => ({ settings: { meetingBots } }) } })
+  main.setMeetingsReaderForTests(() => readMeetingTexts({
+    'first.json': '{"title":"First","chair":"kawa"}',
+    'second.json': '{"title":"Second","chair":"antigravity"}',
+    'third.json': '{"title":"Third","chair":"Kani"}',
+    'fourth.json': '{"title":"Fourth","chair":"Other"}',
+    'unknown.json': '{"title":"Unknown"}'
+  }))
+  main.setAvatarReaderForTests(fixtureAvatarReader())
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('meetings.load', {})).meetings.length, 5)
+
+  meetingBots = ' Mendako \r\n\r\n  CODEX-2  \r\n'
+  const filtered = await worker.request('meetings.load', { selected: 'first.json' })
+  assert.deepEqual(filtered.meetings.map((m) => m.file).sort(), ['second.json', 'third.json'])
+  assert.equal(filtered.selected, null)
+  assert.equal(filtered.selectedHidden, true)
+  assert.equal((await worker.request('meetings.load', { selected: 'second.json' })).selected?.title, 'Second')
+  assert.ok(filtered.botOptions.includes('kawa') && filtered.botOptions.includes('Mendako'))
+  assert.ok(!filtered.botOptions.includes('antigravity'), 'the list shows the current name')
+
+  const picked = await worker.request('meetings.load', { bots: ['Other'] })
+  assert.deepEqual(picked.meetings.map((m) => m.title), ['Fourth'])
+  const none = await worker.request('meetings.load', { bots: [] })
+  assert.deepEqual(none.meetings, [])
+  assert.deepEqual(none.visibleBots, [])
+  const cleared = await worker.request('meetings.load', { selected: 'first.json', bots: null })
+  assert.equal(cleared.meetings.length, 5)
+  assert.equal(cleared.selected?.title, 'First')
+  assert.equal(cleared.visibleBots, null)
+  await worker.deactivate()
+})
+
 // ---------- Bots 一覧 ----------
 
 function botsFixtureAvatarReader() {

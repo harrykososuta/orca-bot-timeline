@@ -8,6 +8,7 @@ afterEach(() => panel?.unmount())
 
 const tree = (p: TestPanel) => JSON.stringify(p.tree())
 const has = (p: TestPanel, s: string) => tree(p).includes(s)
+const unreadBells = (p: TestPanel) => p.findAll({ type: 'Image' }).filter((image) => image.props.src === 'assets/kinds/unread.png').map((image) => image.props.alt)
 
 interface OpenOptions {
   data?: BotsData
@@ -49,6 +50,7 @@ test('list view shows header counts, mascots, status badges, agent names and spe
   }
   assert.ok(has(p, '"assets/mascots/E1-f8cfa8.png"'), 'kawa mascot')
   assert.ok(has(p, '"assets/mascots/J1-f8cfa8.png"'), 'Kani mascot')
+  assert.deepEqual(unreadBells(p), ['kawa に未読があります', 'Kani に未読があります'])
   assert.deepEqual(chatLoads, [], 'bots.chats is not loaded until expanded')
   assert.deepEqual(p.errors, [])
   assert.deepEqual(p.refusals, [])
@@ -60,6 +62,7 @@ test('switches between list and grid views and persists the preference', async (
   await p.press({ text: 'グリッド' })
   assert.ok(!has(p, 'チャット一覧'), 'grid view is compact without chat toggle')
   assert.ok(has(p, 'kawa') && has(p, 'Mendako'))
+  assert.deepEqual(unreadBells(p), ['kawa に未読があります', 'Kani に未読があります'])
   assert.equal(p.persisted.plugin.botsView, 'grid')
 
   // Clicking a bot in grid view opens it
@@ -134,7 +137,8 @@ test('shows an error callout when opening fails and lets the user dismiss it', a
 
 test('refresh forces reload, and workspace.changed triggers a live refresh while visible', async () => {
   const loads: ({ force?: boolean } | undefined)[] = []
-  const p = await openPanel({ loads })
+  const data = demoBotsData()
+  const p = await openPanel({ loads, data })
   assert.equal(loads.length, 1)
   assert.equal(loads[0]?.force, false)
 
@@ -142,11 +146,14 @@ test('refresh forces reload, and workspace.changed triggers a live refresh while
   assert.equal(loads.at(-1)?.force, true)
 
   const before = loads.length
+  const kawa = data.bots.find((bot) => bot.name === 'kawa')!
+  kawa.unread = false
   await p.emit('workspace.changed', {
     context: { workspaceId: 'ws-kawa', branch: '', displayName: 'kawa', terminals: [] }
   })
   assert.equal(loads.length, before + 1)
   assert.equal(loads.at(-1)?.force, false)
+  assert.deepEqual(unreadBells(p), ['Kani に未読があります'])
 })
 
 test('empty bots list and failed load show proper states with retry', async () => {

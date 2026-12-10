@@ -1,6 +1,6 @@
-// 会議タイムライン: kawa's "video Topic meetings", one JSON file per meeting in
-// ~/.orca/bots/kawa/meetings/ (the format is that folder's README.md). Pure functions only:
+// 会議タイムライン: one JSON file per meeting. Pure functions only:
 // parse a file leniently, group the entries by round, filter by agenda topic.
+import { resolveBotName } from './icons'
 import { OWNER, plain, type BotAvatar, type SourceStatus } from './model'
 
 export type MeetingStatus = 'running' | 'waiting-owner' | 'decided' | 'dropped' | 'unknown'
@@ -103,12 +103,16 @@ export interface MeetingSummary {
 export interface MeetingsData {
   meetings: MeetingSummary[]
   broken: BrokenMeeting[]
-  /** The meeting the panel asked for, in full; null when none was asked for or it is gone. */
+  /** The meeting the panel asked for, in full, if it is still visible. */
   selected: Meeting | null
+  selectedHidden: boolean
+  botOptions: string[]
+  visibleBots: string[] | null
   avatars?: Record<string, BotAvatar>
   /** Folder names and ids (lower-cased) → bot.json name, so a renamed bot keeps its mascot. */
   avatarAliases?: Record<string, string>
-  folder: string
+  folders: string[]
+  folderError?: string
   sources: SourceStatus[]
   fetchedAt: number
 }
@@ -149,11 +153,11 @@ function replyIndex(v: unknown): number | undefined {
 }
 
 /**
- * One meeting file → a meeting, or the reason it cannot be shown. Lenient on purpose: kawa
- * writes the file while the meeting runs, so missing optional parts are fine and an unreadable
+ * One meeting file → a meeting, or the reason it cannot be shown. Bots can write the file
+ * while the meeting runs, so missing optional parts are fine and an unreadable
  * entry is skipped (and counted) instead of losing the whole meeting.
  */
-export function parseMeeting(file: string, text: string, mtime = 0): Meeting | BrokenMeeting {
+export function parseMeeting(file: string, text: string, mtime = 0, defaultChair = ''): Meeting | BrokenMeeting {
   let v: unknown
   const body = text.replace(/^﻿/, '')
   if (!body.trim()) return { file, reason: '空のファイルです（書き込み途中かもしれません）', mtime }
@@ -175,8 +179,11 @@ export function parseMeeting(file: string, text: string, mtime = 0): Meeting | B
     const bot = po ? str(po.bot).trim() : str(p).trim()
     if (bot) participants.push({ bot: speakerName(bot), role: po ? str(po.role).trim() : '' })
   }
-  const chair = speakerName(str(o.chair) || participants.find((p) => p.role === '議長')?.bot || '')
-  if (chair !== '—' && !participants.some((p) => p.bot === chair)) participants.unshift({ bot: chair, role: '議長' })
+  const namedChair = speakerName(str(o.chair))
+  if (namedChair !== '—' && !participants.some((p) => p.bot.toLowerCase() === namedChair.toLowerCase())) {
+    participants.unshift({ bot: namedChair, role: '議長' })
+  }
+  const chair = namedChair !== '—' ? namedChair : speakerName(participants.find((p) => p.role === '議長')?.bot || defaultChair)
 
   const agenda: AgendaTopic[] = []
   for (const [i, a] of (Array.isArray(o.agenda) ? o.agenda : []).entries()) {
@@ -275,7 +282,6 @@ export function isBroken(m: Meeting | BrokenMeeting): m is BrokenMeeting {
 }
 
 export function summarize(m: Meeting): MeetingSummary {
-  const chair = m.chair && m.chair !== '—' ? m.chair : m.participants.find((p) => p.role === '議長')?.bot || 'kawa'
   return {
     file: m.file,
     id: m.id,
@@ -283,7 +289,7 @@ export function summarize(m: Meeting): MeetingSummary {
     status: m.status,
     startedAt: m.startedAt,
     updatedAt: m.updatedAt,
-    chair,
+    chair: m.chair,
     ...(m.chatId ? { chatId: m.chatId } : {}),
     participants: m.participants,
     entryCount: m.entries.length
@@ -454,11 +460,13 @@ export interface MeetingsRead {
   meetings: Meeting[]
   broken: BrokenMeeting[]
   source: SourceStatus
+  folders?: string[]
+  folderError?: string
 }
 
-export type MeetingsReader = () => MeetingsRead
+export type MeetingsReader = (additionalFolder?: string) => MeetingsRead
 
-export const MEETINGS_SOURCE_LABEL = '会議の記録（kawa/meetings）'
+export const MEETINGS_SOURCE_LABEL = '会議の記録（JSON）'
 
 /** File name → text, already in memory: what the folder reader does, minus the disk. */
 export function readMeetingTexts(files: Record<string, string>, mtime = 0): MeetingsRead {
@@ -503,9 +511,9 @@ export function fitMeeting(m: Meeting, maxBytes = 900_000): Meeting {
 
 export function loadMeetings(
   read: MeetingsReader,
-  folder: string,
   selected: string | null | undefined,
-  avatars?: () => { avatars: Record<string, BotAvatar>; aliases?: Record<string, string>; source: SourceStatus }
+  avatars?: () => { avatars: Record<string, BotAvatar>; aliases?: Record<string, string>; source: SourceStatus },
+  botFilter: string[] | null = null
 ): MeetingsData {
   const sources: MeetingsData['sources'] = []
   let list: ReturnType<MeetingsReader>
@@ -531,14 +539,28 @@ export function loadMeetings(
       sources.push({ id: 'avatars', label: 'Bot のアバター（bot.json）', ok: false, error: err instanceof Error ? err.message : String(err) })
     }
   }
-  const chosen = selected ? list.meetings.find((m) => m.file === selected) ?? null : null
+  const currentName = (name: string) => resolveBotName(name, pictures, aliases) ?? name
+  const botKey = (name: string) => currentName(name).toLowerCase()
+  const options = new Map(Object.keys(pictures).map((name) => [name.toLowerCase(), name]))
+  for (const m of list.meetings) {
+    if (m.chair === '—' || options.has(botKey(m.chair))) continue
+    options.set(botKey(m.chair), currentName(m.chair))
+  }
+  const allowed = botFilter === null ? null : new Set(botFilter.map(botKey))
+  const visible = allowed ? list.meetings.filter((m) => m.chair !== '—' && allowed.has(botKey(m.chair))) : list.meetings
+  const requested = selected ? list.meetings.find((m) => m.file === selected) : undefined
+  const chosen = requested && visible.includes(requested) ? requested : undefined
   return plain({
-    meetings: list.meetings.map(summarize),
+    meetings: visible.map(summarize),
     broken: list.broken,
     selected: chosen ? fitMeeting(chosen) : null,
+    selectedHidden: !!requested && !chosen,
+    botOptions: [...options.values()].sort((a, b) => a.localeCompare(b, 'ja', { sensitivity: 'base' })),
+    visibleBots: allowed ? [...allowed] : null,
     avatars: pictures,
     avatarAliases: aliases,
-    folder,
+    folders: list.folders ?? [],
+    folderError: list.folderError,
     sources,
     fetchedAt: Date.now()
   })
