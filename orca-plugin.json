@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "bot-timeline",
   "name": "Bot タイムライン",
-  "version": "0.1.1",
-  "description": "Bot の一覧とワンクリック起動、Bot どうしのやり取りや自動化の実行履歴、各 Bot の会議記録をまとめて見られるパネル。",
+  "version": "0.2.0",
+  "description": "Bot の一覧とワンクリック起動、自動化の予定、Bot どうしのやり取りや実行履歴、各 Bot の会議記録、Bot が Obsidian に書いたノートをまとめて見られるパネル。危険な操作（強制 push など）を止める安全ガード付き。",
   "cover": {
     "path": "assets/cover.png",
     "alt": "Bot の一覧グリッドと、Bot どうしのやり取りを並べたタイムライン"
@@ -36,6 +36,13 @@
         "icon": "bot",
         "entry": "src/bots-panel.tsx",
         "ui": "components"
+      },
+      {
+        "id": "notes",
+        "title": "Bot ノート",
+        "icon": "book",
+        "entry": "src/notes-panel.tsx",
+        "ui": "components"
       }
     ],
     "settings": [
@@ -61,6 +68,61 @@
         "description": "各 Bot の meetings フォルダに加えて読む場所です。会議の JSON を保存したフォルダの絶対パスを指定できます。省略可。",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "notesVault",
+        "title": "Bot ノートの保管庫",
+        "description": "Obsidian の保管庫フォルダの絶対パス。空のままなら、Bot の指示ファイル（CLAUDE.md など）に書かれた保管庫を自動で探します。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "notesFolderBots",
+        "title": "Bot ノート：フォルダと Bot の対応",
+        "description": "自動判定を上書きします。1 行に「フォルダ名 = Bot 名」（例：Claude公式HP = Claude 最新情報check）。Bot 名を空にするとそのフォルダを Bot のノートとして扱いません。",
+        "type": "string",
+        "default": "",
+        "multiline": true
+      },
+      {
+        "key": "guardEnabled",
+        "title": "安全ガードを使う",
+        "description": "Bot（エージェント）が危険なコマンドを実行しようとしたら止めます。止められるのは Claude Code だけで、ほかのエージェントは警告として記録します。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "guardForcePush",
+        "title": "安全ガード：強制 push を止める",
+        "description": "git push --force / -f / +ブランチ を止めます（--force-with-lease は通します）。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "guardPushMain",
+        "title": "安全ガード：main / master への直接 push を止める",
+        "description": "git push origin main のように main・master を指定した push を止めます。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "guardSecretFiles",
+        "title": "安全ガード：.env や鍵ファイルの git add を止める",
+        "description": ".env、*.pem、id_rsa、credentials.json などを git add しようとしたら止めます（.env.example などは通します）。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "guardRmRoot",
+        "title": "安全ガード：ホームやドライブ全体の削除を止める",
+        "description": "rm -rf / や Remove-Item -Recurse C: のように、ルート・ホーム・ドライブ全体を消すコマンドを止めます。",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.before"
       }
     ]
   },
@@ -73,6 +135,12 @@
     },
     {
       "kind": "workspace:write"
+    },
+    {
+      "kind": "automation:write"
+    },
+    {
+      "kind": "notifications:show"
     }
   ]
 }

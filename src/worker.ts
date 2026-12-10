@@ -12,6 +12,7 @@ import { avatarReader, type AvatarReader } from './avatars'
 import {
   buildBotsList,
   matchWorkspace,
+  normalizePath,
   parseBotChats,
   parseBotsCache,
   parseRawBots,
@@ -24,6 +25,20 @@ import {
 import { resolveBotName } from './icons'
 import { meetingsReader } from './meeting-files'
 import { loadMeetings, type MeetingsReader } from './meetings'
+import { notesReader, obsidianUrl, safeJoin, type NotesFs } from './notes'
+import {
+  canBlock,
+  checkToolCall,
+  DEFAULT_GUARD,
+  GUARD_RULES,
+  MAX_GUARD_EVENTS,
+  parseGuardLog,
+  serializeGuardLog,
+  type GuardData,
+  type GuardEvent,
+  type GuardSettings
+} from './guard'
+import { buildSchedule, type RawAutomationDetail, type RawScheduleRun, type ScheduleData } from './schedule'
 import { buildTimeline, plain, type SourceStatus, type TimelineData } from './model'
 import { cutoffFor, parseSnapshot, TimelineStore, type Snapshot } from './refresh'
 import { assertReadOnly, type CliRunner } from './sources'
@@ -34,6 +49,8 @@ const MAX_ANSWER_BYTES = 900_000
 export const DEFAULT_DAYS = 7
 const SNAPSHOT_FILE = 'timeline-cache.json'
 const BOTS_CACHE_FILE = 'bots-cache.json'
+const GUARD_LOG_FILE = 'guard-log.json'
+const SCHEDULE_RUN_LIMIT = 200
 const BOTS_LIST_TTL = 5 * 60_000
 const BOT_CHATS_TTL = 60_000
 
@@ -158,6 +175,34 @@ export function setMeetingsReaderForTests(reader: MeetingsReader | null): void {
 export interface SnapshotIo {
   load(): string | null
   save(text: string): void
+}
+
+let notesFsOverride: NotesFs | null = null
+/** Tests read a vault from memory. */
+export function setNotesFsForTests(fs: NotesFs | null): void {
+  notesFsOverride = fs
+}
+
+let urlOpenerOverride: ((url: string) => Promise<void>) | null = null
+/** Tests record the obsidian:// links instead of opening them. */
+export function setUrlOpenerForTests(open: ((url: string) => Promise<void>) | null): void {
+  urlOpenerOverride = open
+}
+
+/** Hands a URL to the OS (no shell: the URL is one argument, never parsed as a command line). */
+function openUrlWithOs(url: string): Promise<void> {
+  const [cmd, args] =
+    process.platform === 'win32' ? ['explorer.exe', [url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]]
+  return new Promise((resolve) => {
+    // explorer.exe exits with 1 even when it opened the link, so its exit code says nothing.
+    execFile(cmd as string, args as string[], { windowsHide: true, timeout: 10_000 }, () => resolve())
+  })
+}
+
+let guardLogOverride: SnapshotIo | null = null
+/** Tests keep the safety guard's log in memory (also the default whenever the CLI is replaced). */
+export function setGuardLogIoForTests(io: SnapshotIo | null): void {
+  guardLogOverride = io
 }
 
 let snapshotOverride: SnapshotIo | null = null
@@ -372,6 +417,47 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (previous.length) botFilter = previous
     }
     return loadMeetings(() => (meetingsOverride ?? readMeetings)(additionalFolder), input?.selected, avatarOverride ?? readAvatars, botFilter)
+  })
+
+  // ---------- Bot ノート ----------
+
+  const notes = notesReader(notesFsOverride ?? undefined)
+  let notesContext: { vault: string | null; vaultName: string; folderBots: Record<string, string> } | null = null
+  const listNotes = async (days: number) => {
+    const config = await orca.settings.get().catch(() => null)
+    const avatars = (avatarOverride ?? readAvatars)()
+    const r = notes.list({
+      days,
+      vault: typeof config?.notesVault === 'string' ? config.notesVault : '',
+      folderBots: typeof config?.notesFolderBots === 'string' ? config.notesFolderBots : '',
+      botFolders: avatars.folders ?? {}
+    })
+    notesContext = { vault: r.vault, vaultName: r.vaultName, folderBots: r.folderBots }
+    return plain({ ...r, avatars: avatars.avatars, avatarAliases: avatars.aliases })
+  }
+  const notesVault = async () => {
+    if (!notesContext) await listNotes(7)
+    if (!notesContext?.vault) throw Object.assign(new Error('Obsidian の保管庫が見つかりません'), { code: 'invalid_params' })
+    return notesContext as { vault: string; vaultName: string; folderBots: Record<string, string> }
+  }
+
+  orca.panels.handle('notes.load', async (input) => listNotes(input?.days === 30 ? 30 : 7))
+  orca.panels.handle('notes.read', async (input) => {
+    const ctx = await notesVault()
+    try {
+      return plain(notes.read(ctx.vault, String(input?.path ?? ''), ctx.folderBots))
+    } catch (err) {
+      throw Object.assign(new Error(err instanceof Error ? err.message : String(err)), { code: 'invalid_params' })
+    }
+  })
+  orca.panels.handle('notes.openObsidian', async (input) => {
+    const ctx = await notesVault()
+    const path = String(input?.path ?? '')
+    if (!safeJoin(ctx.vault, path) || !/\.md$/i.test(path)) {
+      throw Object.assign(new Error('保管庫の外のファイルは開けません'), { code: 'invalid_params' })
+    }
+    await (urlOpenerOverride ?? openUrlWithOs)(obsidianUrl(ctx.vaultName, path))
+    return { opened: true }
   })
 
   // ---------- Bots 一覧 ----------
@@ -634,5 +720,197 @@ export default function activate(orca: OrcaWorkerApi): void {
         error: ws.error ? `${ws.error} / ${chatErr}` : chatErr
       }
     }
+  })
+  // ---------- 自動化スケジュール ----------
+
+  /** Bot id → name, from the cached `orca bot list` (read now when nothing is cached yet). */
+  const botNamesById = async (): Promise<Map<string, string>> => {
+    if (!botsCache) {
+      try {
+        const list = parseRawBots(await readOnlyCli(['bot', 'list', '--json']))
+        botsCache = { version: 1, bots: list, botsAt: Date.now(), botsMs: 0 }
+      } catch {
+        // names stay unknown
+      }
+    }
+    const out = new Map<string, string>()
+    for (const b of botsCache?.bots ?? []) if (b.id && b.name) out.set(b.id, b.name)
+    return out
+  }
+
+  const listOf = <T>(res: unknown, key: string): T[] => {
+    if (Array.isArray(res)) return res as T[]
+    const v = res && typeof res === 'object' ? (res as Record<string, unknown>)[key] : undefined
+    return Array.isArray(v) ? (v as T[]) : []
+  }
+
+  orca.panels.handle('schedule.load', async (): Promise<ScheduleData> => {
+    const sources: SourceStatus[] = []
+    const timed = async <T>(id: string, label: string, run: () => Promise<T[]>): Promise<T[]> => {
+      const start = Date.now()
+      try {
+        const v = await run()
+        sources.push({ id, label, ok: true, count: v.length, ms: Date.now() - start })
+        return v
+      } catch (err) {
+        sources.push({ id, label, ok: false, ms: Date.now() - start, error: err instanceof Error ? err.message : String(err) })
+        return []
+      }
+    }
+    const [autos, runs, names] = await Promise.all([
+      timed('automations', '自動化の一覧（orca automations list）', async () =>
+        listOf<RawAutomationDetail>(await readOnlyCli(['automations', 'list', '--json']), 'automations')
+      ),
+      timed('automationRuns', '自動化の実行履歴（orca automations runs）', async () =>
+        listOf<RawScheduleRun>(
+          await readOnlyCli(['automations', 'runs', '--limit', String(SCHEDULE_RUN_LIMIT), '--json']),
+          'runs'
+        )
+      ),
+      botNamesById()
+    ])
+    let avatars: ScheduleData['avatars'] = {}
+    let aliases: ScheduleData['avatarAliases'] = {}
+    try {
+      const a = (avatarOverride ?? readAvatars)()
+      avatars = a.avatars
+      aliases = a.aliases ?? {}
+    } catch {
+      // mascots fall back to initials
+    }
+    if (sources.every((s) => !s.ok)) throw new Error(sources.map((s) => s.error).join(' / '))
+    return plain({ entries: buildSchedule(autos, runs, names), avatars, avatarAliases: aliases, sources, fetchedAt: Date.now() })
+  })
+
+  orca.panels.handle('schedule.setEnabled', async (input) => {
+    const id = typeof input?.id === 'string' ? input.id.trim() : ''
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || typeof input?.enabled !== 'boolean') {
+      throw Object.assign(new Error('自動化の指定が正しくありません'), { code: 'invalid_params' })
+    }
+    // Orca asks the person first for automations this plugin did not create.
+    const res = await orca.host.call('automation.update', { automationId: id, enabled: input.enabled })
+    const reason =
+      res.reason === 'cancelled'
+        ? '変更を取りやめました'
+        : res.reason === 'consent-unavailable'
+          ? 'Orca が確認を出せなかったため、変更しませんでした'
+          : res.reason === 'changed'
+            ? '確認中に自動化が変わったため、変更しませんでした'
+            : undefined
+    return { updated: !!res.updated, ...(reason ? { reason } : {}) }
+  })
+
+  // ---------- 安全ガード ----------
+
+  const guardIo = guardLogOverride ?? (runnerOverride ? memorySnapshotIo() : fileSnapshotIo(snapshotFolder(), GUARD_LOG_FILE))
+  let guardEvents: GuardEvent[]
+  try {
+    guardEvents = parseGuardLog(guardIo.load())
+  } catch {
+    guardEvents = []
+  }
+  let guardOn = true
+  let guardRules: GuardSettings = { ...DEFAULT_GUARD }
+  const loadGuardSettings = async (): Promise<void> => {
+    const bool = async (key: string, fallback: boolean) => {
+      try {
+        const v = await orca.settings.get(key)
+        return typeof v === 'boolean' ? v : fallback
+      } catch {
+        return fallback
+      }
+    }
+    guardOn = await bool('guardEnabled', true)
+    const next = { ...DEFAULT_GUARD }
+    for (const r of GUARD_RULES) next[r.id] = await bool(r.settingKey, DEFAULT_GUARD[r.id])
+    guardRules = next
+  }
+  const guardReady = loadGuardSettings()
+  try {
+    orca.settings.onDidChange(({ key }) => {
+      if (key.startsWith('guard')) void loadGuardSettings()
+    })
+  } catch {
+    // settings unavailable: keep the defaults
+  }
+
+  /** Which bot a workspace belongs to: the bot whose folder is that workspace's path. */
+  const botForWorkspace = async (workspaceId: string | null): Promise<string | null> => {
+    if (!workspaceId) return null
+    try {
+      const a = (avatarOverride ?? readAvatars)()
+      const list = await orca.host.call('workspace.list', { includeStatus: false })
+      const ws = ((list.workspaces ?? []) as RawWorkspace[]).find((w) => w.id === workspaceId)
+      if (!ws) return null
+      const path = normalizePath(ws.path)
+      for (const [name, folder] of Object.entries(a.folders ?? {})) if (normalizePath(folder) === path) return name
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  const recordGuardEvent = async (e: GuardEvent): Promise<void> => {
+    e.bot = await botForWorkspace(e.workspaceId)
+    guardEvents = [e, ...guardEvents].slice(0, MAX_GUARD_EVENTS)
+    try {
+      guardIo.save(serializeGuardLog(guardEvents))
+    } catch (err) {
+      orca.log(`guard-log.json を保存できませんでした: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    try {
+      orca.panels.post('guard.changed', { count: guardEvents.length })
+    } catch {
+      // no panel open
+    }
+    const who = e.bot ?? e.agent
+    try {
+      await orca.host.call('notifications.show', {
+        title: e.blocked ? `安全ガード：${who} の操作を止めました` : `安全ガード：${who} が危険な操作をしています`,
+        body: e.snippet
+      })
+    } catch {
+      // notifications not approved
+    }
+  }
+
+  orca.hooks.on('agent.tool.before', async (event) => {
+    // Decide first; only the settings are awaited, and never for long.
+    await Promise.race([guardReady, new Promise((r) => setTimeout(r, 300))])
+    if (!guardOn) return
+    const hit = checkToolCall(event.tool, event.input, guardRules)
+    if (!hit) return
+    const blocked = canBlock(event.agent)
+    void recordGuardEvent({
+      at: Date.now(),
+      rule: hit.rule,
+      reason: hit.reason,
+      snippet: hit.snippet,
+      tool: event.tool,
+      agent: event.agent,
+      blocked,
+      workspaceId: event.workspaceId ?? null,
+      bot: null
+    })
+    return { deny: `[安全ガード] ${hit.reason}` }
+  })
+
+  orca.panels.handle('guard.load', async (): Promise<GuardData> => {
+    await guardReady
+    return plain({
+      enabled: guardOn,
+      rules: GUARD_RULES.map((r) => ({ id: r.id, title: r.title, on: guardRules[r.id], settingKey: r.settingKey })),
+      events: guardEvents
+    })
+  })
+
+  orca.panels.handle('guard.clear', async () => {
+    guardEvents = []
+    try {
+      guardIo.save(serializeGuardLog(guardEvents))
+    } catch {
+      // keep going: the memory copy is cleared
+    }
+    return { cleared: true }
   })
 }

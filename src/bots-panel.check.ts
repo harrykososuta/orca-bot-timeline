@@ -1,7 +1,7 @@
 // `orca plugin check` / `orca plugin shot --scenario` for the Bots panel.
 // Uses pure fixtures from src/bots-fixtures.ts; never reads real bot folders.
 import { defineCheck, hostError } from 'orca/testing'
-import { demoBotChats, demoBotsData } from './bots-fixtures'
+import { demoBotChats, demoBotsData, demoGuardData, demoScheduleData } from './bots-fixtures'
 
 export default defineCheck({
   list: {
@@ -9,7 +9,25 @@ export default defineCheck({
     requests: {
       'bots.load': () => demoBotsData(),
       'bots.chats': (input: { bot: string }) => demoBotChats(input.bot),
-      'bots.open': () => ({ opened: true, via: 'workspace' as const })
+      'bots.open': () => ({ opened: true, via: 'workspace' as const }),
+      'guard.load': () => demoGuardData()
+    }
+  },
+  schedule: {
+    persisted: { plugin: { botsTab: 'schedule' } },
+    requests: {
+      'bots.load': () => demoBotsData(),
+      'schedule.load': () => demoScheduleData(),
+      'schedule.setEnabled': () => ({ updated: true }),
+      'guard.load': () => demoGuardData()
+    }
+  },
+  guard: {
+    persisted: { plugin: { botsTab: 'guard' } },
+    requests: {
+      'bots.load': () => demoBotsData(),
+      'guard.load': () => demoGuardData(),
+      'guard.clear': () => ({ cleared: true })
     }
   },
   grid: {

@@ -17,7 +17,7 @@ declare module 'node:fs' {
   export function existsSync(path: string | URL): boolean
   export function readdirSync(path: string): string[]
   export function readFileSync(path: string, encoding: 'utf8'): string
-  export function statSync(path: string): { mtimeMs: number }
+  export function statSync(path: string): { mtimeMs: number; size: number; isDirectory(): boolean }
   export function mkdirSync(path: string, options?: { recursive?: boolean }): unknown
   export function writeFileSync(path: string, data: string, encoding: 'utf8'): void
   export function renameSync(from: string, to: string): void

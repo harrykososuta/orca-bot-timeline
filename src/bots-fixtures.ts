@@ -2,6 +2,8 @@
 // Never reads real bot folders or runs the real CLI.
 import { buildBotsList, parseBotChats, type BotChatsData, type BotsData, type RawBotChat, type RawBotListItem, type RawWorkspace } from './bots'
 import { fixtureAliases, fixtureAvatars } from './fixtures'
+import { GUARD_RULES, type GuardData } from './guard'
+import { buildSchedule, type RawAutomationDetail, type RawScheduleRun, type ScheduleData } from './schedule'
 
 export const FIXTURE_NOW = Date.parse('2026-12-04T04:00:00Z')
 
@@ -197,5 +199,69 @@ export function demoBotChats(bot: string): BotChatsData {
     bot,
     chats: parseBotChats({ chats: fixtureRawChats[bot] ?? [] }),
     fetchedAt: FIXTURE_NOW
+  }
+}
+
+/** 自動化の予定 tab: a few automations relative to `now`, one paused, one failed last time. */
+export function demoScheduleData(now = Date.now()): ScheduleData {
+  const h = 3_600_000
+  const raw: RawAutomationDetail[] = [
+    { id: 'a1', name: 'SAKUSURA 自動セキュリティチェック', agentId: 'claude', enabled: true, rrule: 'FREQ=HOURLY;BYMINUTE=0', nextRunAt: now + 0.4 * h, bot: { botId: 'b-kawa' } },
+    { id: 'a2', name: 'TTS 未作成チェック', agentId: 'claude', enabled: true, rrule: 'FREQ=DAILY;BYHOUR=12;BYMINUTE=0', nextRunAt: now + 20 * h, bot: { botId: 'b-tts' } },
+    { id: 'a3', name: 'AITopic', agentId: 'codex', enabled: true, rrule: 'FREQ=WEEKLY;BYDAY=SU;BYHOUR=7;BYMINUTE=0', nextRunAt: now + 70 * h, bot: { botId: 'b-topic' } },
+    { id: 'a4', name: '週報まとめ', agentId: 'claude', enabled: false, rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=18;BYMINUTE=30', nextRunAt: null, bot: { botId: 'b-kani' } }
+  ]
+  const runs: RawScheduleRun[] = [
+    { automationId: 'a1', status: 'skipped_precheck', startedAt: now - 0.6 * h },
+    { automationId: 'a2', status: 'failed', startedAt: now - 4 * h, error: 'Precheck exited with code 2.' },
+    { automationId: 'a3', status: 'completed', startedAt: now - 98 * h }
+  ]
+  const names = new Map([
+    ['b-kawa', 'kawa'],
+    ['b-tts', 'TTS check'],
+    ['b-topic', 'Topic research'],
+    ['b-kani', 'Kani']
+  ])
+  return {
+    entries: buildSchedule(raw, runs, names),
+    avatars: { ...fixtureAvatars },
+    avatarAliases: { ...fixtureAliases },
+    sources: [
+      { id: 'automations', label: '自動化の一覧（orca automations list）', ok: true, count: raw.length, ms: 1800 },
+      { id: 'automationRuns', label: '自動化の実行履歴（orca automations runs）', ok: true, count: runs.length, ms: 2100 }
+    ],
+    fetchedAt: now
+  }
+}
+
+/** 安全ガード tab: one refused force push, one warning from a Codex bot. */
+export function demoGuardData(now = Date.now()): GuardData {
+  return {
+    enabled: true,
+    rules: GUARD_RULES.map((r) => ({ id: r.id, title: r.title, on: r.id !== 'pushMain', settingKey: r.settingKey })),
+    events: [
+      {
+        at: now - 5 * 60_000,
+        rule: 'forcePush',
+        reason: '強制 push（--force）は履歴を壊すおそれがあるため、安全ガードが止めました。',
+        snippet: 'git push --force origin feature/login',
+        tool: 'Bash',
+        agent: 'claude',
+        blocked: true,
+        workspaceId: 'ws-kawa',
+        bot: 'kawa'
+      },
+      {
+        at: now - 3 * 3_600_000,
+        rule: 'secretAdd',
+        reason: '秘密情報を含むおそれのあるファイル（.env）を git に追加しようとしたため、安全ガードが止めました。',
+        snippet: 'git add .env',
+        tool: 'shell',
+        agent: 'codex',
+        blocked: false,
+        workspaceId: 'ws-topic',
+        bot: 'Topic research'
+      }
+    ]
   }
 }

@@ -28,6 +28,8 @@ import {
   Skeleton,
   Spinner,
   Stack,
+  Tab,
+  Tabs,
   Text,
   update,
   type PanelContext,
@@ -46,7 +48,9 @@ import {
   type BotsSortMode,
   type BotsViewMode
 } from './bots'
+import { GuardView, refreshGuard } from './guard-view'
 import { actorIcon } from './icons'
+import { refreshSchedule, ScheduleView, scheduleLoaded } from './schedule-view'
 import './protocol'
 
 const DEFAULT_REFRESH_SECONDS = 60
@@ -66,6 +70,15 @@ const openingKey = atom<string | null>(null)
 const viewMode = atom<BotsViewMode>('botsView', 'list', { persist: 'plugin' })
 const sortMode = atom<BotsSortMode>('botsSort', 'default', { persist: 'plugin' })
 const query = atom('botsQuery', '')
+type BotsTab = 'bots' | 'schedule' | 'guard'
+const tab = atom<BotsTab>('botsTab', 'bots', { persist: 'plugin' })
+
+function selectTab(value: string): void {
+  const next: BotsTab = value === 'schedule' || value === 'guard' ? value : 'bots'
+  set(tab, next)
+  if (next === 'schedule' && !scheduleLoaded()) void refreshSchedule()
+  if (next === 'guard') void refreshGuard()
+}
 const expandedChats = atom<Record<string, boolean>>({})
 const chatsByBot = atom<Record<string, ChatSlot>>({})
 
@@ -159,6 +172,13 @@ export async function openChat(bot: BotEntry, chat: BotChat): Promise<void> {
 
 export function setup(ctx: PanelContext): void {
   void refresh(false)
+  void refreshGuard()
+  if (read(tab) === 'schedule') void refreshSchedule()
+  try {
+    ctx.subscriptions.push(plugin.on('guard.changed', () => void refreshGuard()))
+  } catch {
+    // no worker events here
+  }
 
   try {
     ctx.subscriptions.push(
@@ -176,7 +196,9 @@ export function setup(ctx: PanelContext): void {
     timer = undefined
     if (seconds > 0 && typeof setInterval === 'function') {
       timer = setInterval(() => {
-        if (read(ctx.visible) && !read(loading)) void refresh(false)
+        if (!read(ctx.visible)) return
+        if (read(tab) === 'schedule') void refreshSchedule()
+        else if (!read(loading)) void refresh(false)
       }, seconds * 1000)
     }
   }
@@ -435,7 +457,7 @@ function Sources({ d }: { d: BotsData }) {
   )
 }
 
-export default function Panel() {
+function BotsView() {
   const d = read(data)
   const busy = read(loading)
   const err = read(loadError)
@@ -575,5 +597,22 @@ export default function Panel() {
       )}
       <Sources d={d} />
     </Stack>
+  )
+}
+
+export default function Panel() {
+  const d = read(data)
+  return (
+    <Tabs label="表示" value={read(tab)} onChange={selectTab}>
+      <Tab value="bots" label="Bot" icon="bot">
+        <BotsView />
+      </Tab>
+      <Tab value="schedule" label="自動化の予定" icon="calendar">
+        <ScheduleView />
+      </Tab>
+      <Tab value="guard" label="安全ガード" icon="flag">
+        <GuardView avatars={d?.avatars ?? {}} aliases={d?.avatarAliases ?? {}} />
+      </Tab>
+    </Tabs>
   )
 }
